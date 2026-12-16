@@ -285,10 +285,26 @@ test("after Arrange for looks, the drawing stays exactly as Python drew it until
 
 // ---- Export ----
 
-// An editor that can export: vertices on screen at `vertices`, the positions trait elsewhere.
-function exportingEditor(vertices: Vertex[], edges: { u: number; v: number }[], saved: { blob: Blob; name: string }[]) {
+type Position = { x: number; y: number };
+
+// A Cytoscape edge as the export reads it: where it starts and ends on screen, and its control
+// points if it is curved. Cytoscape gives NaN ends to an edge it can't draw.
+function screenEdge(control: Position | null, drawn = true) {
+  const end = drawn ? { x: 0, y: 0 } : { x: NaN, y: NaN };
+  return { sourceEndpoint: () => end, targetEndpoint: () => end, controlPoints: () => (control ? [control] : undefined) };
+}
+
+// An editor that can export: vertices on screen at `vertices`, the positions trait elsewhere, and
+// the edges with ids in `screen` drawn as given there (others straight).
+function exportingEditor(
+  vertices: Vertex[],
+  edges: { u: number; v: number }[],
+  saved: { blob: Blob; name: string }[],
+  screen: Record<string, ReturnType<typeof screenEdge>> = {},
+) {
   const editor = Object.create(GraphEditor.prototype);
   Object.assign(editor, {
+    cy: { getElementById: (id: string) => screen[id] ?? screenEdge(null) },
     vertices: new Map(vertices.map((v) => [v.id, v])),
     modelNodes: new Map(vertices.map((v) => [v.id, { id: v.id, label: v.label }])),
     directed: true, selection: null,
@@ -339,6 +355,34 @@ test("the exported SVG has the vertices where they are on screen, not where the 
   const svg = await saved[0].blob.text();
   const centres = [...svg.matchAll(/<circle cx="([^"]+)" cy="([^"]+)"/g)].map((m) => [+m[1], +m[2]]);
   assert.deepEqual(centres, [[123, 45], [321, 210]]);
+});
+
+// Regression: the export bent an opposite pair 20 px whatever the screen showed.
+test("export bends an edge through the control point Cytoscape draws it with, and leaves out an edge it doesn't draw", async () => {
+  const saved: { blob: Blob; name: string }[] = [];
+  const v = (id: number, x: number, y: number): Vertex => ({ id, label: String(id), r: NODE_RADIUS, x, y });
+  const editor = exportingEditor(
+    [v(0, 270, 200), v(1, 330, 200), v(2, 600, 600), v(3, 605, 600)],
+    [{ u: 0, v: 1 }, { u: 1, v: 0 }, { u: 0, v: 2 }, { u: 2, v: 3 }, { u: 3, v: 2 }],
+    saved,
+    {
+      "e0>1": screenEdge({ x: 300.07, y: 209.47 }),
+      "e1>0": screenEdge({ x: 299.93, y: 190.53 }),
+      "e2>3": screenEdge({ x: 602.5, y: 560 }, false),
+      "e3>2": screenEdge({ x: 602.5, y: 640 }, false),
+    },
+  );
+  await editor.exportAs("svg");
+  await editor.exportAs("tikz");
+  const [svg, tikz] = await Promise.all(saved.map(({ blob }) => blob.text()));
+  const paths = [...svg.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(paths.length, 3, svg);
+  assert.match(paths[0], / Q 300\.07 209\.47 /);
+  assert.match(paths[1], / Q 299\.93 190\.53 /);
+  assert.match(paths[2], /^M [-\d.]+ [-\d.]+ L [-\d.]+ [-\d.]+$/);
+  assert.match(tikz, /\(v0\) -- \(v2\);/);
+  assert.doesNotMatch(tikz, /\(v2\) .*\(v3\)|\(v3\) .*\(v2\)/);
+  assert.equal((tikz.match(/ controls /g) ?? []).length, 2);
 });
 
 test("a selected vertex is exported without the selection look", async () => {

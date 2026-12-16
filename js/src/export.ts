@@ -23,13 +23,23 @@ export interface DrawnVertex {
   text: string;
 }
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
 export interface DrawnEdge {
   u: number; // from u to v if the drawing is directed
   v: number;
   label: string; // "" for none
   color: string;
   width: number;
+  control: Point | null; // the quadratic curve's control point; null for a straight edge or a loop
 }
+
+// How the editor draws an edge between two vertices: straight, as a quadratic curve through a
+// control point, or not at all.
+export type EdgeOnScreen = { kind: "straight" } | { kind: "curve"; control: Point } | { kind: "hidden" };
 
 export interface Drawing {
   vertices: DrawnVertex[];
@@ -42,9 +52,6 @@ export const PRINT = { ink: "#000000", paper: "#ffffff" };
 const MARGIN = 20;
 const PT_PER_PX = 0.75;
 const LOOP_REACH = 50; // how far a loop's control points are outside its vertex
-// Control point of a bent edge off the line, in px: on screen Cytoscape's curve-style bezier
-// spaces the two edges of a pair by its default control-point-step-size, 40 px.
-const BEND = 20;
 const HALO = 4; // width of the white stroke behind edge labels
 const PNG_SCALE = 2;
 const MAX_CANVAS = 16384; // px per side; a larger canvas gives no PNG in browsers
@@ -66,7 +73,9 @@ function cleanLabel(text: string): string {
 }
 
 // The drawing of the Cytoscape elements toElements() makes, without the theme or the selection.
-export function drawingOf(elements: ElementDefinition[], directed: boolean): Drawing {
+// `onScreen` tells how the editor draws the edge with that id; it is not asked about loops. An
+// edge the editor doesn't draw is left out.
+export function drawingOf(elements: ElementDefinition[], directed: boolean, onScreen: (edgeId: string) => EdgeOnScreen): Drawing {
   const vertices: DrawnVertex[] = [];
   const edges: DrawnEdge[] = [];
   for (const { group, data, position } of elements) {
@@ -82,12 +91,15 @@ export function drawingOf(elements: ElementDefinition[], directed: boolean): Dra
         text: data.textColor ?? PRINT.ink,
       });
     } else {
+      const shown: EdgeOnScreen = data.source === data.target ? { kind: "straight" } : onScreen(String(data.id));
+      if (shown.kind === "hidden") continue;
       edges.push({
         u: idOfNode(String(data.source)),
         v: idOfNode(String(data.target)),
         label: cleanLabel(data.label ?? ""),
         color: data.color ?? PRINT.ink,
         width: data.width ?? EDGE_WIDTH,
+        control: shown.kind === "curve" ? shown.control : null,
       });
     }
   }
@@ -116,11 +128,6 @@ function parseColor(color: string): Rgba {
 }
 
 // ---- geometry ----
-
-interface Point {
-  x: number;
-  y: number;
-}
 
 const add = (a: Point, b: Point, k = 1): Point => ({ x: a.x + b.x * k, y: a.y + b.y * k });
 const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y });
@@ -171,9 +178,9 @@ function arrowSize(width: number): { length: number; half: number } {
   return { length: 0.3 * size, half: 0.15 * size };
 }
 
-// A loop goes up from the vertex and back; a bent edge is one of the two edges u -> v and v -> u,
-// each bent to its own left so they don't lie on top of each other.
-function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: boolean, bent: boolean): EdgeShape {
+// A loop goes up from the vertex and back; an edge with a control point is the quadratic curve
+// through it, from border to border; any other edge is straight.
+function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: boolean): EdgeShape {
   let points: Point[];
   if (a === b) {
     const reach = a.r + LOOP_REACH;
@@ -183,10 +190,8 @@ function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: bo
       add(a, polar(-55), reach),
       add(a, polar(-65), a.r),
     ];
-  } else if (bent) {
-    const along = sub(b, a);
-    const left = unit({ x: along.y, y: -along.x });
-    const control = add(middle([a, b]), left, BEND);
+  } else if (edge.control) {
+    const control = edge.control;
     points = [add(a, unit(sub(control, a)), a.r), control, add(b, unit(sub(control, b)), b.r)];
   } else {
     const direction = unit(sub(b, a));
@@ -205,13 +210,11 @@ function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: bo
 
 function shapes(drawing: Drawing): { edge: DrawnEdge; shape: EdgeShape }[] {
   const byId = new Map(drawing.vertices.map((v) => [v.id, v]));
-  const present = new Set(drawing.edges.map(({ u, v }) => `${u}>${v}`));
   return drawing.edges.map((edge) => {
     const a = byId.get(edge.u);
     const b = byId.get(edge.v);
     if (!a || !b) throw new Error(`edge ${edge.u}-${edge.v} has an end that isn't drawn`);
-    const bent = drawing.directed && edge.u !== edge.v && present.has(`${edge.v}>${edge.u}`);
-    return { edge, shape: edgeShape(edge, a, b, drawing.directed, bent) };
+    return { edge, shape: edgeShape(edge, a, b, drawing.directed) };
   });
 }
 
@@ -318,7 +321,7 @@ function font(px: number): string {
 }
 
 // One tikzpicture whose coordinates are the screen pixels: x=0.75pt, y=-0.75pt keeps the size
-// (1 px = 0.75 pt) and makes y point down as on screen. Needs only \usepackage{tikz}.
+// (1 px = 0.75 pt) and makes y point down as on screen. Its header says which LaTeX packages it needs.
 export function toTikz(drawing: Drawing): string {
   const colors = new Map<string, string>(); // rrggbb -> \definecolor line
   const color = (property: "fill" | "draw" | "text", value: string): string => {
@@ -361,7 +364,7 @@ export function toTikz(drawing: Drawing): string {
       body.push(`\\draw[${options.join(", ")}] ${from} --${node([])} ${to};`);
       continue;
     }
-    // A bent edge: the cubic form of the SVG's quadratic curve from border to arrow tip. Each
+    // A curved edge: the cubic form of the SVG's quadratic curve from border to arrow tip. Each
     // control point lies on the line from its vertex's centre through the quadratic's control
     // point, so TikZ starts and ends the curve on the same border points as the SVG.
     const [start, control] = shape.points;
@@ -372,7 +375,7 @@ export function toTikz(drawing: Drawing): string {
   }
   return [
     "% A graph drawing for LaTeX. Needs \\usepackage{tikz} and no TikZ libraries.",
-    "% Labels with letters outside ASCII need \\usepackage[T1]{fontenc} under pdfLaTeX, or LuaLaTeX or XeLaTeX.",
+    "% Accented Latin letters in labels need \\usepackage[T1]{fontenc} under pdfLaTeX; other scripts need LuaLaTeX or XeLaTeX with a font that has them.",
     "\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]",
     ...colors.values(),
     ...body,

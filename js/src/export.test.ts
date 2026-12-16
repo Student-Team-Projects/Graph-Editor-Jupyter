@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { toElements, type ModelEdge, type ModelNode, type Paint } from "./elements";
-import { drawingOf, pngSize, toSvg, toTikz, type Drawing, type DrawnEdge, type DrawnVertex } from "./export";
+import { drawingOf, pngSize, toSvg, toTikz, type Drawing, type DrawnEdge, type DrawnVertex, type EdgeOnScreen } from "./export";
 
 const vertex = (id: number, x: number, y: number, look: Partial<DrawnVertex> = {}): DrawnVertex => ({
   id, x, y, r: 16, label: String(id), fill: "#ffffff", text: "#000000", ...look,
 });
 const edge = (u: number, v: number, look: Partial<DrawnEdge> = {}): DrawnEdge => ({
-  u, v, label: "", color: "#000000", width: 2, ...look,
+  u, v, label: "", color: "#000000", width: 2, control: null, ...look,
 });
 const drawing = (vertices: DrawnVertex[], edges: DrawnEdge[], directed = false): Drawing => ({ vertices, edges, directed });
 
@@ -146,8 +146,9 @@ test("SVG: a self-loop is drawn above its vertex", () => {
   near(Math.min(...arrows(svg)[0].points.map((p) => distance(p, { x: 100, y: 100 }))), 16, "the loop's arrow tip");
 });
 
-test("SVG: the two edges of an opposite directed pair bend to different sides", () => {
-  const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 100)], [edge(0, 1), edge(1, 0)], true));
+test("SVG: the two edges of an opposite directed pair bend to the sides the editor gives", () => {
+  const pair = [edge(0, 1, { control: { x: 200, y: 80 } }), edge(1, 0, { control: { x: 200, y: 120 } })];
+  const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 100)], pair, true));
   const [there, back] = paths(svg);
   assert.ok(there && back, "an edge of the pair is missing");
   // Each is a curve with a control point off the line y = 100, on opposite sides.
@@ -173,7 +174,8 @@ test("SVG: the viewBox takes in every vertex with a 20 px margin", () => {
 
 test("SVG: the viewBox takes in loops and arrowheads with a 20 px margin", () => {
   // The loop on 0 is the highest thing in the picture; the pair bends out to the sides.
-  const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 300)], [edge(0, 0), edge(0, 1), edge(1, 0)], true));
+  const pair = [edge(0, 1, { control: { x: 214.14, y: 185.86 } }), edge(1, 0, { control: { x: 185.86, y: 214.14 } })];
+  const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 300)], [edge(0, 0), ...pair], true));
   const box = viewBox(svg);
   const points = [...paths(svg).flatMap((p) => curve(p.points)), ...arrows(svg).flatMap((a) => a.points)];
   for (const p of points) {
@@ -251,7 +253,8 @@ test("TikZ: rgba colors become a color and an opacity", () => {
 });
 
 test("TikZ: a directed graph gets arrow tips, a loop above, and a bent opposite pair", () => {
-  const tikz = toTikz(drawing([vertex(0, 0, 0), vertex(1, 100, 0)], [edge(0, 1, { label: "3" }), edge(1, 0), edge(0, 0)], true));
+  const edges = [edge(0, 1, { label: "3", control: { x: 50, y: -20 } }), edge(1, 0, { control: { x: 50, y: 20 } }), edge(0, 0)];
+  const tikz = toTikz(drawing([vertex(0, 0, 0), vertex(1, 100, 0)], edges, true));
   const controls = String.raw`\.\. controls \([-\d.]+, [-\d.]+\) and \([-\d.]+, [-\d.]+\) \.\.`;
   assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v0\) ${controls} \(v1\) node\[midway, [^\]]*\] \{3\};`));
   assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v1\) ${controls} \(v0\);`));
@@ -273,18 +276,30 @@ test("TikZ: an empty graph gives an empty picture", () => {
 
 // ---- from the elements the editor draws ----
 
-test("a drawing has what the editor draws: the same edges, the look, print colors by default", () => {
+test("a drawing has what the editor draws: the same edges, their bends, the look, print colors by default", () => {
   const nodes: ModelNode[] = [{ id: 0, label: "a", color: "teal" }, { id: 1, label: "b", color: "glass" }, { id: 2, label: "c" }];
   const edges: ModelEdge[] = [
     { u: 0, v: 1, label: "5", color: "teal", width: 6 },
     { u: 0, v: 1 }, // a duplicate
     { u: 0, v: 9 }, // to an unknown vertex
     { u: 2, v: 2, label: "" },
+    { u: 1, v: 0 },
+    { u: 1, v: 2 }, // not on screen
   ];
+  const screen: Record<string, EdgeOnScreen> = {
+    "e0>1": { kind: "curve", control: { x: 5, y: -15 } },
+    "e1>0": { kind: "straight" },
+    "e1>2": { kind: "hidden" },
+  };
+  const asked: string[] = [];
+  const onScreen = (id: string): EdgeOnScreen => {
+    asked.push(id);
+    return screen[id];
+  };
   const paint: Paint = (color) => (color === "teal" ? { fill: "#008080", text: "#ffffff" } : color === "glass" ? { fill: "rgba(0, 0, 0, 0.1)", text: "" } : null);
   const at = (id: number) => ({ x: 10 * id, y: 5 });
   const elements = toElements(nodes, edges, true, at, ({ id }) => 16 + id, paint);
-  assert.deepEqual(drawingOf(elements, true), {
+  assert.deepEqual(drawingOf(elements, true, onScreen), {
     directed: true,
     vertices: [
       { id: 0, x: 0, y: 5, r: 16, label: "a", fill: "#008080", text: "#ffffff" },
@@ -292,10 +307,13 @@ test("a drawing has what the editor draws: the same edges, the look, print color
       { id: 2, x: 20, y: 5, r: 18, label: "c", fill: "#ffffff", text: "#000000" },
     ],
     edges: [
-      { u: 0, v: 1, label: "5", color: "#008080", width: 6 },
-      { u: 2, v: 2, label: "", color: "#000000", width: 2 },
+      { u: 0, v: 1, label: "5", color: "#008080", width: 6, control: { x: 5, y: -15 } },
+      { u: 2, v: 2, label: "", color: "#000000", width: 2, control: null },
+      { u: 1, v: 0, label: "", color: "#000000", width: 2, control: null },
     ],
   });
+  // A loop keeps its own shape: the editor isn't asked about it.
+  assert.deepEqual(asked.sort(), ["e0>1", "e1>0", "e1>2"]);
 });
 
 // ---- found in review ----
@@ -323,7 +341,7 @@ test("labels lose the characters XML forbids, in SVG and TikZ alike", () => {
   ];
   const edges: ModelEdge[] = [{ u: 0, v: 1, label: "w\u000B\u001F1" }];
   const elements = toElements(nodes, edges, false, (id) => ({ x: 50 * id, y: 0 }), () => 16);
-  const drawn = drawingOf(elements, false);
+  const drawn = drawingOf(elements, false, () => ({ kind: "straight" }));
   const clean = ["xy", "abcd", "t u  v", "Kraków", "Привет", "😀 ok"];
   assert.deepEqual(drawn.vertices.map((v) => v.label), clean);
   assert.equal(drawn.edges[0].label, "w1");
@@ -339,20 +357,28 @@ test("labels lose the characters XML forbids, in SVG and TikZ alike", () => {
 });
 
 // Regression: in pdfLaTeX's default font encoding < > | print as other glyphs.
-test("TikZ: < > | are written as text commands, and the header names the font encoding", () => {
+test("TikZ: < > | are written as text commands, and the header says what non-ASCII labels need", () => {
   const tikz = toTikz(drawing([vertex(0, 0, 0, { label: "a<b>c|d" })], []));
   assert.ok(tikz.includes("{a\\textless{}b\\textgreater{}c\\textbar{}d};"), tikz);
-  assert.match(tikz, /^% .*\\usepackage\[T1\]\{fontenc\}.*LuaLaTeX.*XeLaTeX/m);
+  assert.ok(
+    tikz.split("\n").includes(
+      "% Accented Latin letters in labels need \\usepackage[T1]{fontenc} under pdfLaTeX; other scripts need LuaLaTeX or XeLaTeX with a font that has them.",
+    ),
+    tikz,
+  );
 });
 
 // Regression: the viewBox took in the control points, leaving extra space above a bent edge.
 test("SVG: around an opposite pair the viewBox is the curves' own extent plus 20 px", () => {
-  const small = { r: 2 }; // so the curves, not the vertices, reach furthest out
-  const svg = toSvg(drawing([vertex(0, 100, 100, small), vertex(1, 500, 160, small)], [edge(0, 1), edge(1, 0)], true));
+  // Small vertices on one line, curves 20 px off it: the curves' turning points bound the box, and
+  // their control points, 40 px off the line, lie outside it.
+  const small = { r: 2 };
+  const pair = [edge(0, 1, { control: { x: 300, y: 60 } }), edge(1, 0, { control: { x: 300, y: 140 } })];
+  const svg = toSvg(drawing([vertex(0, 100, 100, small), vertex(1, 500, 100, small)], pair, true));
   const points = [
     ...paths(svg).flatMap(({ points }) => curve(points).flatMap((p) => [{ x: p.x - 1, y: p.y - 1 }, { x: p.x + 1, y: p.y + 1 }])),
     ...arrows(svg).flatMap((a) => a.points),
-    { x: 100 - 3, y: 100 - 3 }, { x: 500 + 3, y: 160 + 3 },
+    { x: 100 - 3, y: 100 - 3 }, { x: 500 + 3, y: 100 + 3 },
   ];
   const [left, top] = [Math.min(...points.map((p) => p.x)), Math.min(...points.map((p) => p.y))];
   const [right, bottom] = [Math.max(...points.map((p) => p.x)), Math.max(...points.map((p) => p.y))];
@@ -363,29 +389,64 @@ test("SVG: around an opposite pair the viewBox is the curves' own extent plus 20
   near(box.x + box.w, right + 20, "right");
 });
 
-// Regression: the bend grew with the edge's length; on screen Cytoscape bends a pair by 20 px.
-test("an opposite pair bends 20 px to each side, short or long, in SVG and TikZ", () => {
-  for (const length of [60, 600]) {
-    const pair = drawing([vertex(0, 100, 100), vertex(1, 100 + length, 100)], [edge(0, 1), edge(1, 0)], true);
-    const svg = toSvg(pair);
-    const [there, back] = paths(svg);
-    near(there.points[1].y - 100, -20, `SVG control point of 0 -> 1, ${length} px`);
-    near(back.points[1].y - 100, 20, `SVG control point of 1 -> 0, ${length} px`);
-    const tikz = toTikz(pair);
-    assert.doesNotMatch(tikz, /bend/);
-    const [thereControls, backControls] = tikzControls(tikz);
-    assert.ok(thereControls && backControls, tikz);
-    assert.ok(thereControls.every((p) => p.y < 100) && backControls.every((p) => p.y > 100), tikz);
-    // The cubic form of the SVG's quadratic from border to arrow tip: two thirds of the way to its control point.
-    const tips = arrows(svg).map((a) => a.points[0]);
-    [[there, thereControls, tips[0]], [back, backControls, tips[1]]].forEach(([path, controls, tip]) => {
-      const [start, control] = (path as { points: Point[] }).points;
-      const [c1, c2] = controls as Point[];
-      const end = tip as Point;
-      near(c1.x, start.x + (2 / 3) * (control.x - start.x), "first control x");
-      near(c1.y, start.y + (2 / 3) * (control.y - start.y), "first control y");
-      near(c2.x, end.x + (2 / 3) * (control.x - end.x), "second control x");
-      near(c2.y, end.y + (2 / 3) * (control.y - end.y), "second control y");
-    });
+// Regression: the export bent an opposite pair by its own rule, which differs from the screen for
+// short edges and for vertices of different sizes.
+test("an edge is the curve through the control point the editor gives, straight without one, in SVG and TikZ", () => {
+  // Two vertices 60 px apart, as the editor draws them: a pair bent 40.5 px, and a straight edge.
+  const vertices = [vertex(0, 270, 200), vertex(1, 330, 200, { r: 30 }), vertex(2, 270, 400)];
+  const there = { x: 300.07, y: 240.53 };
+  const back = { x: 299.93, y: 159.47 };
+  const edges = [edge(0, 1, { label: "a", control: there }), edge(1, 0, { control: back }), edge(0, 2, { label: "b" })];
+  const shown = drawing(vertices, edges, true);
+  const svg = toSvg(shown);
+  const [thereLine, backLine, straight] = paths(svg);
+  assert.match(svg, /<path d="M [-\d.]+ [-\d.]+ Q 300\.07 240\.53 [-\d.]+ [-\d.]+"/);
+  assert.match(svg, /<path d="M [-\d.]+ [-\d.]+ Q 299\.93 159\.47 [-\d.]+ [-\d.]+"/);
+  assert.equal(straight.points.length, 2);
+  near(straight.points[0].x, 270, "the straight edge runs down");
+  // Each curve leaves its vertex towards the control point; its arrow tip arrives from it.
+  const toward = (from: DrawnVertex, p: Point) => {
+    const d = distance(from, p);
+    return { x: from.x + ((p.x - from.x) / d) * from.r, y: from.y + ((p.y - from.y) / d) * from.r };
+  };
+  const tips = arrows(svg).map((a) => a.points[0]);
+  for (const [line, control, from, to, tip] of [
+    [thereLine, there, vertices[0], vertices[1], tips[0]],
+    [backLine, back, vertices[1], vertices[0], tips[1]],
+  ] as const) {
+    const start = toward(from, control);
+    near(line.points[0].x, start.x, "start x");
+    near(line.points[0].y, start.y, "start y");
+    const end = toward(to, control);
+    near(tip.x, end.x, "tip x");
+    near(tip.y, end.y, "tip y");
   }
+  // The label sits halfway along the curve from border to tip.
+  const label = texts(svg).find((t) => t.content === "a");
+  assert.ok(label, svg);
+  const s0 = thereLine.points[0];
+  const halfway = { x: 0.25 * s0.x + 0.5 * there.x + 0.25 * tips[0].x, y: 0.25 * s0.y + 0.5 * there.y + 0.25 * tips[0].y };
+  near(label.x, halfway.x, "label x");
+  near(label.y, halfway.y, "label y");
+  // TikZ: the cubic equal to the quadratic, two thirds of the way from each end to the control point.
+  const tikz = toTikz(shown);
+  assert.match(tikz, /\(v0\) -- node\[[^\]]*\] \{b\} \(v2\);/);
+  const [thereControls, backControls] = tikzControls(tikz);
+  assert.ok(thereControls && backControls, tikz);
+  for (const [line, controls, control, tip] of [
+    [thereLine, thereControls, there, tips[0]],
+    [backLine, backControls, back, tips[1]],
+  ] as const) {
+    const start = line.points[0];
+    near(controls[0].x, start.x + (2 / 3) * (control.x - start.x), "first control x");
+    near(controls[0].y, start.y + (2 / 3) * (control.y - start.y), "first control y");
+    near(controls[1].x, tip.x + (2 / 3) * (control.x - tip.x), "second control x");
+    near(controls[1].y, tip.y + (2 / 3) * (control.y - tip.y), "second control y");
+  }
+});
+
+test("the file bends no edge by itself: a pair without control points is straight", () => {
+  const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 100)], [edge(0, 1), edge(1, 0)], true));
+  assert.deepEqual(paths(svg).map((p) => p.points.length), [2, 2]);
+  assert.doesNotMatch(toTikz(drawing([vertex(0, 100, 100), vertex(1, 300, 100)], [edge(0, 1), edge(1, 0)], true)), /controls/);
 });

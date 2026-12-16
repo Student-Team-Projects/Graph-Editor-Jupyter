@@ -34,7 +34,7 @@ import {
   type Click,
   type Selection,
 } from "./interaction";
-import { drawingOf, pngSize, toSvg, toTikz, type Drawing } from "./export";
+import { drawingOf, pngSize, toSvg, toTikz, type Drawing, type EdgeOnScreen } from "./export";
 import { forgetPageOffset } from "./pageOffset";
 import { Glide } from "./glide";
 import { FONT_FAMILY, FONT_WEIGHT, drawableColor, graphStyle, readableText, VERTEX_FONT_SIZE, type Colors } from "./style";
@@ -539,7 +539,8 @@ export class GraphEditor {
   }
 
   // What the editor draws now: vertices where they are on screen (the positions trait lags behind
-  // while physics runs), the look from the graph's attributes, no selection.
+  // while physics runs), edges bent as Cytoscape bends them, the look from the graph's
+  // attributes, no selection.
   private drawing(): Drawing {
     const vertices = [...this.vertices.values()];
     const elements = toElements(
@@ -550,7 +551,19 @@ export class GraphEditor {
       ({ id }) => this.vertices.get(id)!.r,
       paint,
     );
-    return drawingOf(elements, this.directed);
+    return drawingOf(elements, this.directed, (id) => this.edgeOnScreen(id));
+  }
+
+  // Cytoscape gives an edge it can't draw (its vertices nearly coincide) ends that aren't numbers,
+  // and a straight edge no control points.
+  private edgeOnScreen(id: string): EdgeOnScreen {
+    const edge = this.cy.getElementById(id);
+    const [start, end] = [edge.sourceEndpoint(), edge.targetEndpoint()];
+    if (![start.x, start.y, end.x, end.y].every(Number.isFinite)) return { kind: "hidden" };
+    const controls = edge.controlPoints();
+    if (!controls) return { kind: "straight" };
+    if (controls.length !== 1) throw new Error(`edge ${id} has ${controls.length} control points; the export draws one`);
+    return { kind: "curve", control: { x: controls[0].x, y: controls[0].y } };
   }
 
   // The SVG drawn on white at the size pngSize gives: SVG is the one definition of the picture.
