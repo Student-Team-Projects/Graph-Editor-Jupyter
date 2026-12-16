@@ -554,7 +554,7 @@ export class GraphEditor {
     return drawingOf(elements, this.directed, (id) => this.edgeOnScreen(id));
   }
 
-  // Cytoscape gives an edge it can't draw (its vertices nearly coincide) ends that aren't numbers,
+  // Cytoscape gives an edge it can't draw (the centre of one vertex lies inside the other) ends that aren't numbers,
   // and a straight edge no control points.
   private edgeOnScreen(id: string): EdgeOnScreen {
     const edge = this.cy.getElementById(id);
