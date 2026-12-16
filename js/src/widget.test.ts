@@ -363,3 +363,51 @@ test("opening the Export menu closes the Arrange menu, and the other way round",
   editor.showArrangeMenu(true);
   assert.deepEqual([editor.arrangeMenu.hidden, editor.exportMenu.hidden], [false, true]);
 });
+
+// A browser canvas's color parsing, for the colors in `serialized`: an unknown color leaves
+// fillStyle unchanged, as in the browser.
+function fakeCanvasDocument(serialized: Record<string, string>) {
+  const context = {
+    value: "#000000",
+    get fillStyle() { return this.value; },
+    set fillStyle(color: string) {
+      const known = serialized[color] ?? (/^#[0-9a-f]{6}$/.test(color) ? color : undefined);
+      if (known !== undefined) this.value = known;
+    },
+  };
+  return { createElement: () => ({ getContext: () => context }) };
+}
+
+// Regression: a color the canvas serializes as oklch(...) stopped the export.
+test("export draws a color form the editor can't draw in the default look, and keeps rgba as it is", async () => {
+  const global = globalThis as { document?: unknown };
+  const before = global.document;
+  global.document = fakeCanvasDocument({
+    "rgba(0, 0, 128, 0.5)": "rgba(0, 0, 128, 0.5)",
+    "oklch(0.6 0.2 30)": "oklch(0.6 0.2 30)",
+    "rgba(0, 0, 255, 0.25)": "rgba(0, 0, 255, 0.25)",
+  });
+  try {
+    const saved: { blob: Blob; name: string }[] = [];
+    const v = (id: number, x: number, y: number): Vertex => ({ id, label: String(id), r: NODE_RADIUS, x, y });
+    const editor = exportingEditor([v(0, 100, 100), v(1, 300, 100)], [], saved);
+    editor.modelNodes = new Map([
+      [0, { id: 0, label: "0", color: "rgba(0, 0, 128, 0.5)" }],
+      [1, { id: 1, label: "1", color: "oklch(0.6 0.2 30)" }],
+    ]);
+    editor.model.get = (key: string) => (key === "edges" ? [{ u: 0, v: 1, color: "rgba(0, 0, 255, 0.25)" }] : 500);
+    await editor.exportAs("svg");
+    await editor.exportAs("tikz");
+    const [svg, tikz] = await Promise.all(saved.map(({ blob }) => blob.text()));
+    // oklch(...): the default look, in both files.
+    assert.match(svg, /<circle cx="300" cy="100" r="[^"]+" fill="#ffffff" stroke/);
+    assert.match(tikz, /fill=geffffff, text=ge000000, [^\]]*\] \(v1\)/);
+    // rgba(...): translucent in the file, with the default text color.
+    assert.match(svg, /<circle cx="100" cy="100" r="[^"]+" fill="#000080" fill-opacity="0.5"/);
+    assert.match(svg, /<text x="100" y="100" [^>]*fill="#000000">0</);
+    assert.match(svg, /<path [^>]*stroke="#0000ff" stroke-opacity="0.25"/);
+    assert.match(tikz, /fill=ge000080, fill opacity=0\.5, text opacity=1/);
+  } finally {
+    global.document = before;
+  }
+});

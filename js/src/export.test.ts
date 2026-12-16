@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { toElements, type ModelEdge, type ModelNode, type Paint } from "./elements";
-import { drawingOf, toSvg, toTikz, type Drawing, type DrawnEdge, type DrawnVertex } from "./export";
+import { drawingOf, pngSize, toSvg, toTikz, type Drawing, type DrawnEdge, type DrawnVertex } from "./export";
 
 const vertex = (id: number, x: number, y: number, look: Partial<DrawnVertex> = {}): DrawnVertex => ({
   id, x, y, r: 16, label: String(id), fill: "#ffffff", text: "#000000", ...look,
@@ -48,6 +48,24 @@ function viewBox(svg: string): { x: number; y: number; w: number; h: number } {
   assert.ok(m, "no viewBox");
   const [x, y, w, h] = numbers(m[1]);
   return { x, y, w, h };
+}
+
+// Points along a line or Bezier curve, 1000 steps, by de Casteljau.
+function curve(points: Point[]): Point[] {
+  const at = (t: number): Point => {
+    let level = points;
+    while (level.length > 1) {
+      level = level.slice(1).map((p, i) => ({ x: level[i].x + (p.x - level[i].x) * t, y: level[i].y + (p.y - level[i].y) * t }));
+    }
+    return level[0];
+  };
+  return Array.from({ length: 1001 }, (_, i) => at(i / 1000));
+}
+
+// The control points of each TikZ `.. controls (a) and (b) ..` edge, in file order.
+function tikzControls(tikz: string): Point[][] {
+  return [...tikz.matchAll(/\.\. controls \(([-\d.]+), ([-\d.]+)\) and \(([-\d.]+), ([-\d.]+)\) \.\./g)]
+    .map((m) => [{ x: +m[1], y: +m[2] }, { x: +m[3], y: +m[4] }]);
 }
 
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -157,12 +175,12 @@ test("SVG: the viewBox takes in loops and arrowheads with a 20 px margin", () =>
   // The loop on 0 is the highest thing in the picture; the pair bends out to the sides.
   const svg = toSvg(drawing([vertex(0, 100, 100), vertex(1, 300, 300)], [edge(0, 0), edge(0, 1), edge(1, 0)], true));
   const box = viewBox(svg);
-  const points = [...paths(svg).flatMap((p) => p.points), ...arrows(svg).flatMap((a) => a.points)];
+  const points = [...paths(svg).flatMap((p) => curve(p.points)), ...arrows(svg).flatMap((a) => a.points)];
   for (const p of points) {
     assert.ok(p.x >= box.x + 20 && p.x <= box.x + box.w - 20, `x = ${p.x} is outside ${JSON.stringify(box)}`);
     assert.ok(p.y >= box.y + 20 && p.y <= box.y + box.h - 20, `y = ${p.y} is outside ${JSON.stringify(box)}`);
   }
-  const top = Math.min(...paths(svg)[0].points.map((p) => p.y));
+  const top = Math.min(...curve(paths(svg)[0].points).map((p) => p.y));
   near(box.y, top - 1 - 20, "the loop's top"); // minus half the line width and the margin
 });
 
@@ -183,9 +201,9 @@ test("SVG: an empty graph gives an empty picture", () => {
 
 test("TikZ: one picture in screen pixels, y pointing down", () => {
   const tikz = toTikz(drawing([vertex(0, 100.456, 50)], []));
-  const lines = tikz.trim().split("\n");
-  assert.match(lines[0], /^% .*\\usepackage\{tikz\}/);
-  assert.equal(lines[1], "\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]");
+  const lines = tikz.trim().split("\n").filter((line) => !line.startsWith("%"));
+  assert.match(tikz, /^% .*\\usepackage\{tikz\}/);
+  assert.equal(lines[0], "\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]");
   assert.equal(lines[lines.length - 1], "\\end{tikzpicture}");
   assert.match(tikz, /\(v0\) at \(100\.46, 50\)/);
   // 2 * 16 px across, 2 px border, in pt.
@@ -234,8 +252,9 @@ test("TikZ: rgba colors become a color and an opacity", () => {
 
 test("TikZ: a directed graph gets arrow tips, a loop above, and a bent opposite pair", () => {
   const tikz = toTikz(drawing([vertex(0, 0, 0), vertex(1, 100, 0)], [edge(0, 1, { label: "3" }), edge(1, 0), edge(0, 0)], true));
-  assert.match(tikz, /\\draw\[-latex[^\]]*\] \(v0\) to\[bend left\] node\[[^\]]*\] \{3\} \(v1\);/);
-  assert.match(tikz, /\\draw\[-latex[^\]]*\] \(v1\) to\[bend left\] \(v0\);/);
+  const controls = String.raw`\.\. controls \([-\d.]+, [-\d.]+\) and \([-\d.]+, [-\d.]+\) \.\.`;
+  assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v0\) ${controls} \(v1\) node\[midway, [^\]]*\] \{3\};`));
+  assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v1\) ${controls} \(v0\);`));
   // TikZ's loop style brings its own arrow tip: the one after it must be ours.
   assert.match(tikz, /\\draw\[[^\]]*\] \(v0\) to\[loop above, -latex\] \(v0\);/);
 });
@@ -248,8 +267,8 @@ test("TikZ: an undirected graph has no arrow tips; its loop is still drawn", () 
 });
 
 test("TikZ: an empty graph gives an empty picture", () => {
-  const lines = toTikz(drawing([], [])).trim().split("\n");
-  assert.deepEqual(lines.slice(1), ["\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]", "\\end{tikzpicture}"]);
+  const lines = toTikz(drawing([], [])).trim().split("\n").filter((line) => !line.startsWith("%"));
+  assert.deepEqual(lines, ["\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]", "\\end{tikzpicture}"]);
 });
 
 // ---- from the elements the editor draws ----
@@ -277,4 +296,96 @@ test("a drawing has what the editor draws: the same edges, the look, print color
       { u: 2, v: 2, label: "", color: "#000000", width: 2 },
     ],
   });
+});
+
+// ---- found in review ----
+
+// Regression: at twice its size a wide drawing passed the browser's canvas limit and gave no PNG.
+test("PNG: twice the size, but no side of the canvas over 16384 px", () => {
+  assert.deepEqual(pngSize(600, 400), { width: 1200, height: 800 });
+  const wide = pngSize(27700, 300);
+  assert.ok(wide.width <= 16384 && wide.height <= 16384, JSON.stringify(wide));
+  assert.ok(wide.width >= 16380, `the canvas shrank more than it had to: ${JSON.stringify(wide)}`);
+  assert.equal(wide.height, Math.ceil((300 * wide.width) / 27700));
+  const high = pngSize(500, 9000);
+  assert.ok(high.height <= 16384 && high.width < 1000, JSON.stringify(high));
+});
+
+// Regression: a label with a control character gave an SVG that isn't XML.
+test("labels lose the characters XML forbids, in SVG and TikZ alike", () => {
+  const nodes: ModelNode[] = [
+    { id: 0, label: "x\u0001y" },
+    { id: 1, label: "a\uFFFFb\uD800c\uDC00d" },
+    { id: 2, label: "t\tu\r\nv" },
+    { id: 3, label: "Kraków" },
+    { id: 4, label: "Привет" },
+    { id: 5, label: "😀 ok" },
+  ];
+  const edges: ModelEdge[] = [{ u: 0, v: 1, label: "w\u000B\u001F1" }];
+  const elements = toElements(nodes, edges, false, (id) => ({ x: 50 * id, y: 0 }), () => 16);
+  const drawn = drawingOf(elements, false);
+  const clean = ["xy", "abcd", "t u  v", "Kraków", "Привет", "😀 ok"];
+  assert.deepEqual(drawn.vertices.map((v) => v.label), clean);
+  assert.equal(drawn.edges[0].label, "w1");
+  const svg = toSvg(drawn);
+  const tikz = toTikz(drawn);
+  for (const label of [...clean, "w1"]) {
+    assert.ok(svg.includes(`>${label}</text>`), `SVG: ${label}`);
+    assert.ok(tikz.includes(`{${label}}`), `TikZ: ${label}`);
+  }
+  const forbidden = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  assert.doesNotMatch(svg, forbidden);
+  assert.doesNotMatch(tikz, forbidden);
+});
+
+// Regression: in pdfLaTeX's default font encoding < > | print as other glyphs.
+test("TikZ: < > | are written as text commands, and the header names the font encoding", () => {
+  const tikz = toTikz(drawing([vertex(0, 0, 0, { label: "a<b>c|d" })], []));
+  assert.ok(tikz.includes("{a\\textless{}b\\textgreater{}c\\textbar{}d};"), tikz);
+  assert.match(tikz, /^% .*\\usepackage\[T1\]\{fontenc\}.*LuaLaTeX.*XeLaTeX/m);
+});
+
+// Regression: the viewBox took in the control points, leaving extra space above a bent edge.
+test("SVG: around an opposite pair the viewBox is the curves' own extent plus 20 px", () => {
+  const small = { r: 2 }; // so the curves, not the vertices, reach furthest out
+  const svg = toSvg(drawing([vertex(0, 100, 100, small), vertex(1, 500, 160, small)], [edge(0, 1), edge(1, 0)], true));
+  const points = [
+    ...paths(svg).flatMap(({ points }) => curve(points).flatMap((p) => [{ x: p.x - 1, y: p.y - 1 }, { x: p.x + 1, y: p.y + 1 }])),
+    ...arrows(svg).flatMap((a) => a.points),
+    { x: 100 - 3, y: 100 - 3 }, { x: 500 + 3, y: 160 + 3 },
+  ];
+  const [left, top] = [Math.min(...points.map((p) => p.x)), Math.min(...points.map((p) => p.y))];
+  const [right, bottom] = [Math.max(...points.map((p) => p.x)), Math.max(...points.map((p) => p.y))];
+  const box = viewBox(svg);
+  near(box.y, top - 20, "top");
+  near(box.y + box.h, bottom + 20, "bottom");
+  near(box.x, left - 20, "left");
+  near(box.x + box.w, right + 20, "right");
+});
+
+// Regression: the bend grew with the edge's length; on screen Cytoscape bends a pair by 20 px.
+test("an opposite pair bends 20 px to each side, short or long, in SVG and TikZ", () => {
+  for (const length of [60, 600]) {
+    const pair = drawing([vertex(0, 100, 100), vertex(1, 100 + length, 100)], [edge(0, 1), edge(1, 0)], true);
+    const svg = toSvg(pair);
+    const [there, back] = paths(svg);
+    near(there.points[1].y - 100, -20, `SVG control point of 0 -> 1, ${length} px`);
+    near(back.points[1].y - 100, 20, `SVG control point of 1 -> 0, ${length} px`);
+    const tikz = toTikz(pair);
+    assert.doesNotMatch(tikz, /bend/);
+    const [thereControls, backControls] = tikzControls(tikz);
+    assert.ok(thereControls && backControls, tikz);
+    assert.ok(thereControls.every((p) => p.y < 100) && backControls.every((p) => p.y > 100), tikz);
+    // The cubic form of the SVG's quadratic from border to arrow tip: two thirds of the way to its control point.
+    const tips = arrows(svg).map((a) => a.points[0]);
+    [[there, thereControls, tips[0]], [back, backControls, tips[1]]].forEach(([path, controls, tip]) => {
+      const [start, control] = (path as { points: Point[] }).points;
+      const [c1, c2] = controls as Point[];
+      const end = tip as Point;
+      near(c1.x, start.x + (2 / 3) * (control.x - start.x), "first control x");
+      near(c1.y, start.y + (2 / 3) * (control.y - start.y), "first control y");
+      near(c2.x, end.x + (2 / 3) * (control.x - end.x), "second control x");
+      near(c2.y, end.y + (2 / 3) * (control.y - end.y), "second control y");
+    });
+  }
 });

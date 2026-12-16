@@ -29,6 +29,14 @@ export function readableText(hex: string): string {
   return luminance > 0.179 ? "#000000" : "#ffffff";
 }
 
+// A color as the canvas serializes it, if it is one of the two forms the editor and the export
+// draw: #rrggbb or rgba(r, g, b, a). Other forms, such as oklch(...) or color(display-p3 ...),
+// are null: Cytoscape can't draw them.
+export function drawableColor(serialized: string): string | null {
+  const drawable = /^#[0-9a-f]{6}$|^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*[\d.]+\s*\)$/i.test(serialized);
+  return drawable ? serialized : null;
+}
+
 // Rules with [data] selectors draw what the graph's attributes set (elements.ts); they come
 // before the selection rules, so a selected vertex or edge still shows the accent.
 export function graphStyle({ ink, paper, accent, accentSoft }: Colors): StylesheetJson {

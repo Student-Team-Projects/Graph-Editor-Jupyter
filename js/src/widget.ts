@@ -34,10 +34,10 @@ import {
   type Click,
   type Selection,
 } from "./interaction";
-import { drawingOf, toSvg, toTikz, type Drawing } from "./export";
+import { drawingOf, pngSize, toSvg, toTikz, type Drawing } from "./export";
 import { forgetPageOffset } from "./pageOffset";
 import { Glide } from "./glide";
-import { FONT_FAMILY, FONT_WEIGHT, graphStyle, readableText, VERTEX_FONT_SIZE, type Colors } from "./style";
+import { FONT_FAMILY, FONT_WEIGHT, drawableColor, graphStyle, readableText, VERTEX_FONT_SIZE, type Colors } from "./style";
 import "./widget.css";
 
 // Synced with GraphWidget traits in widget.py.
@@ -75,9 +75,10 @@ function radiusOf({ label, size }: ModelNode): number {
   return Math.max(radiusForLabel(labelWidth(label)), (size ?? 0) / 2);
 }
 
-// A color from the graph as #rrggbb, with black or white text that reads on it; null if the
-// browser doesn't know it as a color (Cytoscape would warn and draw nothing). Cached: the same
-// few colors come back on every model change.
+// A color from the graph as #rrggbb or rgba(...) (see drawableColor), with black or white text
+// that reads on it for #rrggbb; null if the browser doesn't know it as a color or serializes it in
+// a form Cytoscape can't draw, so the default look is used. Cached: the same few colors come
+// back on every model change.
 const paints = new Map<string, { fill: string; text: string } | null>();
 function paint(color: string): { fill: string; text: string } | null {
   if (paints.has(color)) return paints.get(color)!;
@@ -90,11 +91,9 @@ function paint(color: string): { fill: string; text: string } | null {
       context.fillStyle = color;
       return String(context.fillStyle);
     });
-    if (parsed[0] === parsed[1]) {
-      // Opaque colors come back as #rrggbb; with transparency as rgba(...), drawn as given.
-      const hex = parsed[0].startsWith("#") ? parsed[0] : null;
-      result = { fill: parsed[0], text: hex ? readableText(hex) : "" };
-    }
+    const fill = parsed[0] === parsed[1] ? drawableColor(parsed[0]) : null;
+    // Opaque colors come back as #rrggbb; with transparency as rgba(...), which Cytoscape draws opaque.
+    if (fill) result = { fill, text: fill.startsWith("#") ? readableText(fill) : "" };
   }
   paints.set(color, result);
   return result;
@@ -118,7 +117,6 @@ const EXPORT_FILES: Record<ExportFormat, { name: string; type: string }> = {
   svg: { name: "graph.svg", type: "image/svg+xml" },
   tikz: { name: "graph.tex", type: "application/x-tex" },
 };
-const PNG_SCALE = 2;
 
 function button(text: string, title: string): HTMLButtonElement {
   const b = document.createElement("button");
@@ -555,7 +553,7 @@ export class GraphEditor {
     return drawingOf(elements, this.directed);
   }
 
-  // The SVG drawn at twice its size on white: SVG is the one definition of the picture.
+  // The SVG drawn on white at the size pngSize gives: SVG is the one definition of the picture.
   private async rasterize(svg: string): Promise<Blob> {
     const image = new Image();
     const loaded = new Promise<void>((resolve, reject) => {
@@ -566,8 +564,9 @@ export class GraphEditor {
     try {
       await loaded;
       const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(image.naturalWidth * PNG_SCALE);
-      canvas.height = Math.ceil(image.naturalHeight * PNG_SCALE);
+      const { width, height } = pngSize(image.naturalWidth, image.naturalHeight);
+      canvas.width = width;
+      canvas.height = height;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Export: no 2D canvas to draw the PNG on");
       context.fillStyle = "#ffffff";

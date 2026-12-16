@@ -42,8 +42,28 @@ export const PRINT = { ink: "#000000", paper: "#ffffff" };
 const MARGIN = 20;
 const PT_PER_PX = 0.75;
 const LOOP_REACH = 50; // how far a loop's control points are outside its vertex
-const BEND = 0.3; // control point of a bent edge off the line, as a share of its length
+// Control point of a bent edge off the line, in px: on screen Cytoscape's curve-style bezier
+// spaces the two edges of a pair by its default control-point-step-size, 40 px.
+const BEND = 20;
 const HALO = 4; // width of the white stroke behind edge labels
+const PNG_SCALE = 2;
+const MAX_CANVAS = 16384; // px per side; a larger canvas gives no PNG in browsers
+
+// The PNG's size in px for an SVG of width x height: twice as large, less if a side would pass
+// MAX_CANVAS.
+export function pngSize(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(PNG_SCALE, MAX_CANVAS / Math.max(width, height));
+  return { width: Math.min(MAX_CANVAS, Math.ceil(width * scale)), height: Math.min(MAX_CANVAS, Math.ceil(height * scale)) };
+}
+
+// A label as XML 1.0 and LaTeX take it: tab, line feed and carriage return become a space; the
+// other characters outside XML's Char production (C0 controls, U+FFFE, U+FFFF, unpaired
+// surrogates) are dropped.
+function cleanLabel(text: string): string {
+  return text
+    .replace(/[\t\n\r]/g, " ")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+}
 
 // The drawing of the Cytoscape elements toElements() makes, without the theme or the selection.
 export function drawingOf(elements: ElementDefinition[], directed: boolean): Drawing {
@@ -57,7 +77,7 @@ export function drawingOf(elements: ElementDefinition[], directed: boolean): Dra
         x: position.x,
         y: position.y,
         r: Number(data.size) / 2,
-        label: String(data.label),
+        label: cleanLabel(String(data.label)),
         fill: data.color ?? PRINT.paper,
         text: data.textColor ?? PRINT.ink,
       });
@@ -65,7 +85,7 @@ export function drawingOf(elements: ElementDefinition[], directed: boolean): Dra
       edges.push({
         u: idOfNode(String(data.source)),
         v: idOfNode(String(data.target)),
-        label: data.label ?? "",
+        label: cleanLabel(data.label ?? ""),
         color: data.color ?? PRINT.ink,
         width: data.width ?? EDGE_WIDTH,
       });
@@ -112,10 +132,31 @@ function unit(p: Point): Point {
   return length === 0 ? { x: 1, y: 0 } : { x: p.x / length, y: p.y / length };
 }
 
-// Bezier point at t = 0.5 of a curve with these points (2, 3 or 4 of them).
-function middle(points: Point[]): Point {
-  const weights = [[0.5, 0.5], [0.25, 0.5, 0.25], [0.125, 0.375, 0.375, 0.125]][points.length - 2];
-  return points.reduce((sum, p, i) => add(sum, p, weights[i]), { x: 0, y: 0 });
+// The point at t of a line or Bezier curve with these points, by de Casteljau.
+function bezier(points: Point[], t: number): Point {
+  let level = points;
+  while (level.length > 1) level = level.slice(1).map((p, i) => add(level[i], sub(p, level[i]), t));
+  return level[0];
+}
+
+const middle = (points: Point[]): Point => bezier(points, 0.5);
+
+// The points where a line or a quadratic or cubic Bezier curve reaches furthest along x or y:
+// its ends and the turning points between them, where the derivative of x or y is 0.
+function extremes(points: Point[]): Point[] {
+  const ts = [0, 1];
+  for (const axis of ["x", "y"] as const) {
+    // The derivative is a Bezier curve on these differences, of one degree less.
+    const d = points.slice(1).map((p, i) => p[axis] - points[i][axis]);
+    if (d.length === 2) ts.push(d[0] / (d[0] - d[1]));
+    if (d.length === 3) {
+      const [a, b, c] = [d[0] - 2 * d[1] + d[2], 2 * (d[1] - d[0]), d[0]];
+      if (Math.abs(a) < 1e-9) ts.push(-c / b);
+      else if (b * b >= 4 * a * c) ts.push(...[1, -1].map((sign) => (-b + sign * Math.sqrt(b * b - 4 * a * c)) / (2 * a)));
+    }
+  }
+  // A division by 0 gives NaN or an infinity, which the range test drops.
+  return ts.filter((t) => t >= 0 && t <= 1).map((t) => bezier(points, t));
 }
 
 interface EdgeShape {
@@ -145,7 +186,7 @@ function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: bo
   } else if (bent) {
     const along = sub(b, a);
     const left = unit({ x: along.y, y: -along.x });
-    const control = add(middle([a, b]), left, BEND * Math.hypot(along.x, along.y));
+    const control = add(middle([a, b]), left, BEND);
     points = [add(a, unit(sub(control, a)), a.r), control, add(b, unit(sub(control, b)), b.r)];
   } else {
     const direction = unit(sub(b, a));
@@ -200,8 +241,7 @@ class Box {
   }
 }
 
-// One SVG with the drawing in screen pixels, no background. A Bezier curve lies inside its
-// points, so taking in the points takes in every edge.
+// One SVG with the drawing in screen pixels, no background.
 export function toSvg(drawing: Drawing): string {
   const box = new Box();
   const lines: string[] = [];
@@ -211,7 +251,7 @@ export function toSvg(drawing: Drawing): string {
     const command = ["L", "Q", "C"][rest.length - 1];
     const d = `M ${num(start.x)} ${num(start.y)} ${command} ${rest.map((p) => `${num(p.x)} ${num(p.y)}`).join(" ")}`;
     lines.push(`<path d="${d}" fill="none" ${svgPaint("stroke", edge.color)} stroke-width="${num(edge.width)}"/>`);
-    for (const p of shape.points) box.take(p, edge.width / 2);
+    for (const p of extremes(shape.points)) box.take(p, edge.width / 2);
     if (shape.arrow) {
       lines.push(`<polygon points="${shape.arrow.map((p) => `${num(p.x)},${num(p.y)}`).join(" ")}" ${svgPaint("fill", edge.color)}/>`);
       for (const p of shape.arrow) box.take(p, 0);
@@ -262,10 +302,13 @@ const LATEX_SPECIAL: Record<string, string> = {
   "~": "\\textasciitilde{}",
   "^": "\\textasciicircum{}",
   "\\": "\\textbackslash{}",
+  "<": "\\textless{}",
+  ">": "\\textgreater{}",
+  "|": "\\textbar{}",
 };
 
 function latex(text: string): string {
-  return text.replace(/[#$%&_{}~^\\]/g, (c) => LATEX_SPECIAL[c]);
+  return text.replace(/[#$%&_{}~^\\<>|]/g, (c) => LATEX_SPECIAL[c]);
 }
 
 const pt = (px: number) => `${num(px * PT_PER_PX)}pt`;
@@ -303,21 +346,33 @@ export function toTikz(drawing: Drawing): string {
   const arrow = drawing.directed ? "-latex" : "-";
   for (const { edge, shape } of shapes(drawing)) {
     const options = [color("draw", edge.color), `line width=${pt(edge.width)}`];
-    const label = edge.label
-      ? ` node[${color("fill", PRINT.paper)}, ${color("text", PRINT.ink)}, inner sep=1pt, ${font(EDGE_FONT_SIZE)}] {${latex(edge.label)}}`
-      : "";
+    const node = (position: string[]) =>
+      edge.label
+        ? ` node[${[...position, color("fill", PRINT.paper), color("text", PRINT.ink), "inner sep=1pt", font(EDGE_FONT_SIZE)].join(", ")}] {${latex(edge.label)}}`
+        : "";
     const [from, to] = [`(v${edge.u})`, `(v${edge.v})`];
     if (edge.u === edge.v) {
       // TikZ's own loop style adds an arrow tip; the one given after it decides.
-      body.push(`\\draw[${options.join(", ")}] ${from} to[loop above, ${arrow}]${label} ${to};`);
-    } else {
-      if (drawing.directed) options.unshift(arrow);
-      const path = shape.points.length === 3 ? "to[bend left]" : "--";
-      body.push(`\\draw[${options.join(", ")}] ${from} ${path}${label} ${to};`);
+      body.push(`\\draw[${options.join(", ")}] ${from} to[loop above, ${arrow}]${node([])} ${to};`);
+      continue;
     }
+    if (drawing.directed) options.unshift(arrow);
+    if (shape.points.length === 2) {
+      body.push(`\\draw[${options.join(", ")}] ${from} --${node([])} ${to};`);
+      continue;
+    }
+    // A bent edge: the cubic form of the SVG's quadratic curve from border to arrow tip. Each
+    // control point lies on the line from its vertex's centre through the quadratic's control
+    // point, so TikZ starts and ends the curve on the same border points as the SVG.
+    const [start, control] = shape.points;
+    const end = shape.arrow ? shape.arrow[0] : shape.points[2];
+    const [c1, c2] = [add(start, sub(control, start), 2 / 3), add(end, sub(control, end), 2 / 3)];
+    const controls = `.. controls (${num(c1.x)}, ${num(c1.y)}) and (${num(c2.x)}, ${num(c2.y)}) ..`;
+    body.push(`\\draw[${options.join(", ")}] ${from} ${controls} ${to}${node(["midway"])};`);
   }
   return [
     "% A graph drawing for LaTeX. Needs \\usepackage{tikz} and no TikZ libraries.",
+    "% Labels with letters outside ASCII need \\usepackage[T1]{fontenc} under pdfLaTeX, or LuaLaTeX or XeLaTeX.",
     "\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]",
     ...colors.values(),
     ...body,
