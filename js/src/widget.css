@@ -79,7 +79,7 @@
   stroke-dasharray: 6 4;
 }
 
-/* The Arrange menu: fewest crossings or looks. */
+/* The Arrange menu (fewest crossings or looks) and the Export menu (PNG, SVG, TikZ). */
 .graph-editor .ge-menu-anchor {
   position: relative;
 }

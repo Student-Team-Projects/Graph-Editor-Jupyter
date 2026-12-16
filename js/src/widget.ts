@@ -34,9 +34,10 @@ import {
   type Click,
   type Selection,
 } from "./interaction";
+import { drawingOf, toSvg, toTikz, type Drawing } from "./export";
 import { forgetPageOffset } from "./pageOffset";
 import { Glide } from "./glide";
-import { graphStyle, readableText, type Colors } from "./style";
+import { FONT_FAMILY, FONT_WEIGHT, graphStyle, readableText, VERTEX_FONT_SIZE, type Colors } from "./style";
 import "./widget.css";
 
 // Synced with GraphWidget traits in widget.py.
@@ -52,7 +53,7 @@ interface Model {
 }
 
 const PADDING = 20; // must match PADDING in widget.py
-const LABEL_FONT = "600 13px system-ui, sans-serif";
+const LABEL_FONT = `${FONT_WEIGHT} ${VERTEX_FONT_SIZE}px ${FONT_FAMILY}`;
 const ZOOM_STEP = 1.25;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -106,6 +107,19 @@ const ARRANGE_CHOICES: [ArrangeMode, string, string][] = [
   ["looks", "Looks", "Symmetric and even, like a circle or rings, even if more edges cross"],
 ];
 
+type ExportFormat = "png" | "svg" | "tikz";
+const EXPORT_CHOICES: [ExportFormat, string, string][] = [
+  ["png", "PNG", "A picture for slides, documents and web pages"],
+  ["svg", "SVG", "A vector picture that stays sharp at any size, for Inkscape, browsers and documents"],
+  ["tikz", "TikZ", "LaTeX code for a tikzpicture, to paste into a document that loads the tikz package"],
+];
+const EXPORT_FILES: Record<ExportFormat, { name: string; type: string }> = {
+  png: { name: "graph.png", type: "image/png" },
+  svg: { name: "graph.svg", type: "image/svg+xml" },
+  tikz: { name: "graph.tex", type: "application/x-tex" },
+};
+const PNG_SCALE = 2;
+
 function button(text: string, title: string): HTMLButtonElement {
   const b = document.createElement("button");
   b.className = "ge-button";
@@ -139,6 +153,8 @@ export class GraphEditor {
   private readonly arrangeButton = button(ARRANGE_LABEL, "Redraw the graph: fewest crossings, or for looks");
   // The choice Arrange offers (the user, 2026-11-23): its own little menu under the button.
   private readonly arrangeMenu = document.createElement("div");
+  private readonly exportButton = button("Export ▾", "Save the drawing as a PNG or SVG picture, or as TikZ code for LaTeX");
+  private readonly exportMenu = document.createElement("div");
   private readonly glide = new Glide();
   private readonly help = document.createElement("span");
   // Dashed line from the selected vertex to the pointer: the edge the next click would add.
@@ -177,7 +193,22 @@ export class GraphEditor {
       this.arrangeMenu.append(item);
     }
     arrangeAnchor.append(this.arrangeButton, this.arrangeMenu);
-    toolbar.append(this.forceButton, arrangeAnchor, this.undoButton, this.redoButton, zoomOut, zoomIn, fit);
+    const exportAnchor = document.createElement("span");
+    exportAnchor.className = "ge-menu-anchor";
+    this.exportMenu.className = "ge-menu";
+    this.exportMenu.setAttribute("role", "menu");
+    this.exportMenu.hidden = true;
+    this.exportButton.setAttribute("aria-haspopup", "menu");
+    this.exportButton.setAttribute("aria-expanded", "false");
+    for (const [format, label, title] of EXPORT_CHOICES) {
+      const item = button(label, title);
+      item.classList.add("ge-menu-item");
+      item.setAttribute("role", "menuitem");
+      item.dataset.format = format;
+      this.exportMenu.append(item);
+    }
+    exportAnchor.append(this.exportButton, this.exportMenu);
+    toolbar.append(this.forceButton, arrangeAnchor, this.undoButton, this.redoButton, zoomOut, zoomIn, fit, exportAnchor);
 
     this.container.className = "ge-canvas";
     this.container.tabIndex = 0;
@@ -233,6 +264,21 @@ export class GraphEditor {
       e.stopPropagation();
       this.showArrangeMenu(false);
       this.arrangeButton.focus();
+    }, { signal });
+    this.exportButton.addEventListener("click", () => this.showExportMenu(this.exportMenu.hidden), { signal });
+    this.exportMenu.addEventListener("click", (e) => {
+      const format = (e.target as HTMLElement).closest<HTMLElement>("[data-format]")?.dataset.format;
+      // A failed export stays a rejected promise: the browser reports it with its stack.
+      if (format === "png" || format === "svg" || format === "tikz") void this.exportAs(format);
+    }, { signal });
+    document.addEventListener("pointerdown", (e) => {
+      if (!exportAnchor.contains(e.target as Node)) this.showExportMenu(false);
+    }, { signal });
+    exportAnchor.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || this.exportMenu.hidden) return;
+      e.stopPropagation();
+      this.showExportMenu(false);
+      this.exportButton.focus();
     }, { signal });
     this.undoButton.addEventListener("click", () => this.edit({ type: "undo" }), { signal });
     this.redoButton.addEventListener("click", () => this.edit({ type: "redo" }), { signal });
@@ -460,6 +506,7 @@ export class GraphEditor {
 
   // Layout can take a few seconds for non-planar graphs; the reply is a set_positions message.
   private showArrangeMenu(open: boolean): void {
+    if (open) this.showExportMenu(false);
     this.arrangeMenu.hidden = !open;
     this.arrangeButton.setAttribute("aria-expanded", String(open));
     if (open) this.arrangeMenu.querySelector<HTMLButtonElement>("button")?.focus();
@@ -470,6 +517,79 @@ export class GraphEditor {
     this.arrangeButton.disabled = true;
     this.arrangeButton.textContent = "Arranging…";
     this.edit({ type: "arrange", mode });
+  }
+
+  private showExportMenu(open: boolean): void {
+    if (open) this.showArrangeMenu(false);
+    this.exportMenu.hidden = !open;
+    this.exportButton.setAttribute("aria-expanded", String(open));
+    if (open) this.exportMenu.querySelector<HTMLButtonElement>("button")?.focus();
+  }
+
+  // ---- export ----
+
+  private async exportAs(format: ExportFormat): Promise<void> {
+    this.showExportMenu(false);
+    const drawing = this.drawing();
+    const { name, type } = EXPORT_FILES[format];
+    const blob = format === "tikz"
+      ? new Blob([toTikz(drawing)], { type })
+      : format === "svg"
+        ? new Blob([toSvg(drawing)], { type })
+        : await this.rasterize(toSvg(drawing));
+    this.save(blob, name);
+  }
+
+  // What the editor draws now: vertices where they are on screen (the positions trait lags behind
+  // while physics runs), the look from the graph's attributes, no selection.
+  private drawing(): Drawing {
+    const vertices = [...this.vertices.values()];
+    const elements = toElements(
+      vertices.map(({ id, label }) => this.modelNodes.get(id) ?? { id, label }),
+      this.model.get("edges"),
+      this.directed,
+      (id) => ({ x: this.vertices.get(id)!.x ?? 0, y: this.vertices.get(id)!.y ?? 0 }),
+      ({ id }) => this.vertices.get(id)!.r,
+      paint,
+    );
+    return drawingOf(elements, this.directed);
+  }
+
+  // The SVG drawn at twice its size on white: SVG is the one definition of the picture.
+  private async rasterize(svg: string): Promise<Blob> {
+    const image = new Image();
+    const loaded = new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Export: the browser could not load the SVG to make a PNG"));
+    });
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    try {
+      await loaded;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(image.naturalWidth * PNG_SCALE);
+      canvas.height = Math.ceil(image.naturalHeight * PNG_SCALE);
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Export: no 2D canvas to draw the PNG on");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, EXPORT_FILES.png.type));
+      if (!blob) throw new Error("Export: the canvas gave no PNG");
+      return blob;
+    } catch (error) {
+      console.error(error);
+      throw error;
+    }
+  }
+
+  private save(blob: Blob, name: string): void {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    // The download has started from the URL by now; revoking it at once cancels it in some browsers.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
   // After Arrange, undo or redo, vertices glide to the spots Python sent. After Arrange

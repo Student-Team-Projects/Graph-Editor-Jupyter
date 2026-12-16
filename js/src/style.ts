@@ -2,6 +2,15 @@
 // widget.ts reads the theme colours and passes them in.
 import type { Css, StylesheetJson } from "cytoscape";
 
+// What the screen and the export (export.ts) draw alike.
+export const FONT_FAMILY = "system-ui, sans-serif";
+export const VERTEX_FONT_SIZE = 13;
+export const EDGE_FONT_SIZE = 12;
+export const FONT_WEIGHT = 600;
+export const VERTEX_BORDER_WIDTH = 2;
+export const EDGE_WIDTH = 2;
+export const ARROW_SCALE = 1.2;
+
 export interface Colors {
   ink: string;
   paper: string;
@@ -37,12 +46,12 @@ export function graphStyle({ ink, paper, accent, accentSoft }: Colors): Styleshe
         height: "data(size)",
         "background-color": paper,
         "border-color": ink,
-        "border-width": 2,
+        "border-width": VERTEX_BORDER_WIDTH,
         label: "data(label)",
         color: ink,
-        "font-family": "system-ui, sans-serif",
-        "font-size": 13,
-        "font-weight": 600,
+        "font-family": FONT_FAMILY,
+        "font-size": VERTEX_FONT_SIZE,
+        "font-weight": FONT_WEIGHT,
         "text-valign": "center",
         "text-halign": "center",
         "overlay-opacity": 0, // no grey box over a pressed vertex
@@ -53,12 +62,12 @@ export function graphStyle({ ink, paper, accent, accentSoft }: Colors): Styleshe
     {
       selector: "edge",
       style: {
-        width: 2,
+        width: EDGE_WIDTH,
         "line-color": ink,
         "curve-style": "bezier",
         "overlay-opacity": 0,
         "target-arrow-color": ink,
-        "arrow-scale": 1.2,
+        "arrow-scale": ARROW_SCALE,
       },
     },
     { selector: "edge[?arrow]", style: { "target-arrow-shape": "triangle" } },
@@ -70,9 +79,9 @@ export function graphStyle({ ink, paper, accent, accentSoft }: Colors): Styleshe
       style: {
         label: "data(label)",
         color: ink,
-        "font-family": "system-ui, sans-serif",
-        "font-size": 12,
-        "font-weight": 600,
+        "font-family": FONT_FAMILY,
+        "font-size": EDGE_FONT_SIZE,
+        "font-weight": FONT_WEIGHT,
         "text-background-color": paper,
         "text-background-opacity": 1,
         "text-background-padding": "2px",

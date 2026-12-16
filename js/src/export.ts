@@ -1,0 +1,327 @@
+// The drawing as a file: SVG and TikZ text. Kept free of DOM code so it can be tested in Node
+// (export.test.ts); widget.ts turns the SVG into a PNG and saves the files.
+import type { ElementDefinition } from "cytoscape";
+import { idOfNode } from "./elements";
+import {
+  ARROW_SCALE,
+  EDGE_FONT_SIZE,
+  EDGE_WIDTH,
+  FONT_FAMILY,
+  FONT_WEIGHT,
+  VERTEX_BORDER_WIDTH,
+  VERTEX_FONT_SIZE,
+} from "./style";
+
+// Colors are #rrggbb or rgba(r, g, b, a), as the editor's paint() gives them.
+export interface DrawnVertex {
+  id: number;
+  x: number;
+  y: number;
+  r: number;
+  label: string;
+  fill: string;
+  text: string;
+}
+
+export interface DrawnEdge {
+  u: number; // from u to v if the drawing is directed
+  v: number;
+  label: string; // "" for none
+  color: string;
+  width: number;
+}
+
+export interface Drawing {
+  vertices: DrawnVertex[];
+  edges: DrawnEdge[];
+  directed: boolean;
+}
+
+// Paper colors whatever the Jupyter theme is.
+export const PRINT = { ink: "#000000", paper: "#ffffff" };
+const MARGIN = 20;
+const PT_PER_PX = 0.75;
+const LOOP_REACH = 50; // how far a loop's control points are outside its vertex
+const BEND = 0.3; // control point of a bent edge off the line, as a share of its length
+const HALO = 4; // width of the white stroke behind edge labels
+
+// The drawing of the Cytoscape elements toElements() makes, without the theme or the selection.
+export function drawingOf(elements: ElementDefinition[], directed: boolean): Drawing {
+  const vertices: DrawnVertex[] = [];
+  const edges: DrawnEdge[] = [];
+  for (const { group, data, position } of elements) {
+    if (group === "nodes") {
+      if (!position) throw new Error(`vertex ${data.id} has no position`);
+      vertices.push({
+        id: idOfNode(String(data.id)),
+        x: position.x,
+        y: position.y,
+        r: Number(data.size) / 2,
+        label: String(data.label),
+        fill: data.color ?? PRINT.paper,
+        text: data.textColor ?? PRINT.ink,
+      });
+    } else {
+      edges.push({
+        u: idOfNode(String(data.source)),
+        v: idOfNode(String(data.target)),
+        label: data.label ?? "",
+        color: data.color ?? PRINT.ink,
+        width: data.width ?? EDGE_WIDTH,
+      });
+    }
+  }
+  return { vertices, edges, directed };
+}
+
+// ---- numbers and colors ----
+
+function num(n: number): string {
+  const rounded = Math.round(n * 100) / 100;
+  return String(rounded === 0 ? 0 : rounded);
+}
+
+interface Rgba {
+  hex: string; // rrggbb, lower case
+  alpha: number;
+}
+
+function parseColor(color: string): Rgba {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color);
+  if (hex) return { hex: hex[1].toLowerCase(), alpha: 1 };
+  const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(color);
+  if (!rgba) throw new Error(`cannot export the color ${color}: expected #rrggbb or rgba(r, g, b, a)`);
+  const channels = rgba.slice(1, 4).map((c) => Number(c).toString(16).padStart(2, "0"));
+  return { hex: channels.join(""), alpha: rgba[4] === undefined ? 1 : Number(rgba[4]) };
+}
+
+// ---- geometry ----
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+const add = (a: Point, b: Point, k = 1): Point => ({ x: a.x + b.x * k, y: a.y + b.y * k });
+const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y });
+const polar = (degrees: number): Point => ({ x: Math.cos((degrees * Math.PI) / 180), y: Math.sin((degrees * Math.PI) / 180) });
+
+// Two vertices on the same spot have no direction between them: draw along x.
+function unit(p: Point): Point {
+  const length = Math.hypot(p.x, p.y);
+  return length === 0 ? { x: 1, y: 0 } : { x: p.x / length, y: p.y / length };
+}
+
+// Bezier point at t = 0.5 of a curve with these points (2, 3 or 4 of them).
+function middle(points: Point[]): Point {
+  const weights = [[0.5, 0.5], [0.25, 0.5, 0.25], [0.125, 0.375, 0.375, 0.125]][points.length - 2];
+  return points.reduce((sum, p, i) => add(sum, p, weights[i]), { x: 0, y: 0 });
+}
+
+interface EdgeShape {
+  points: Point[]; // start, control points, end: a line, a quadratic or a cubic Bezier curve
+  arrow: Point[] | null; // tip, then the two corners of the base
+  labelAt: Point;
+}
+
+// The arrowhead Cytoscape draws: its "triangle" shape scaled by getArrowWidth().
+function arrowSize(width: number): { length: number; half: number } {
+  const size = Math.max((width * 13.37) ** 0.9, 29) * ARROW_SCALE;
+  return { length: 0.3 * size, half: 0.15 * size };
+}
+
+// A loop goes up from the vertex and back; a bent edge is one of the two edges u -> v and v -> u,
+// each bent to its own left so they don't lie on top of each other.
+function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: boolean, bent: boolean): EdgeShape {
+  let points: Point[];
+  if (a === b) {
+    const reach = a.r + LOOP_REACH;
+    points = [
+      add(a, polar(-115), a.r),
+      add(a, polar(-125), reach),
+      add(a, polar(-55), reach),
+      add(a, polar(-65), a.r),
+    ];
+  } else if (bent) {
+    const along = sub(b, a);
+    const left = unit({ x: along.y, y: -along.x });
+    const control = add(middle([a, b]), left, BEND * Math.hypot(along.x, along.y));
+    points = [add(a, unit(sub(control, a)), a.r), control, add(b, unit(sub(control, b)), b.r)];
+  } else {
+    const direction = unit(sub(b, a));
+    points = [add(a, direction, a.r), add(b, direction, -b.r)];
+  }
+  const labelAt = middle(points);
+  if (!directed) return { points, arrow: null, labelAt };
+  const tip = points[points.length - 1];
+  const direction = unit(sub(tip, points[points.length - 2]));
+  const { length, half } = arrowSize(edge.width);
+  const base = add(tip, direction, -length);
+  const across = { x: -direction.y, y: direction.x };
+  points[points.length - 1] = base;
+  return { points, arrow: [tip, add(base, across, half), add(base, across, -half)], labelAt };
+}
+
+function shapes(drawing: Drawing): { edge: DrawnEdge; shape: EdgeShape }[] {
+  const byId = new Map(drawing.vertices.map((v) => [v.id, v]));
+  const present = new Set(drawing.edges.map(({ u, v }) => `${u}>${v}`));
+  return drawing.edges.map((edge) => {
+    const a = byId.get(edge.u);
+    const b = byId.get(edge.v);
+    if (!a || !b) throw new Error(`edge ${edge.u}-${edge.v} has an end that isn't drawn`);
+    const bent = drawing.directed && edge.u !== edge.v && present.has(`${edge.v}>${edge.u}`);
+    return { edge, shape: edgeShape(edge, a, b, drawing.directed, bent) };
+  });
+}
+
+// ---- SVG ----
+
+function xml(text: string): string {
+  return text.replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c]!);
+}
+
+// fill="#rrggbb", with fill-opacity if the color is translucent.
+function svgPaint(property: "fill" | "stroke", color: string): string {
+  const { hex, alpha } = parseColor(color);
+  return alpha < 1 ? `${property}="#${hex}" ${property}-opacity="${num(alpha)}"` : `${property}="#${hex}"`;
+}
+
+class Box {
+  left = Infinity;
+  top = Infinity;
+  right = -Infinity;
+  bottom = -Infinity;
+
+  take({ x, y }: Point, rx: number, ry = rx): void {
+    this.left = Math.min(this.left, x - rx);
+    this.top = Math.min(this.top, y - ry);
+    this.right = Math.max(this.right, x + rx);
+    this.bottom = Math.max(this.bottom, y + ry);
+  }
+}
+
+// One SVG with the drawing in screen pixels, no background. A Bezier curve lies inside its
+// points, so taking in the points takes in every edge.
+export function toSvg(drawing: Drawing): string {
+  const box = new Box();
+  const lines: string[] = [];
+  const labels: string[] = [];
+  for (const { edge, shape } of shapes(drawing)) {
+    const [start, ...rest] = shape.points;
+    const command = ["L", "Q", "C"][rest.length - 1];
+    const d = `M ${num(start.x)} ${num(start.y)} ${command} ${rest.map((p) => `${num(p.x)} ${num(p.y)}`).join(" ")}`;
+    lines.push(`<path d="${d}" fill="none" ${svgPaint("stroke", edge.color)} stroke-width="${num(edge.width)}"/>`);
+    for (const p of shape.points) box.take(p, edge.width / 2);
+    if (shape.arrow) {
+      lines.push(`<polygon points="${shape.arrow.map((p) => `${num(p.x)},${num(p.y)}`).join(" ")}" ${svgPaint("fill", edge.color)}/>`);
+      for (const p of shape.arrow) box.take(p, 0);
+    }
+    if (edge.label) {
+      const { x, y } = shape.labelAt;
+      labels.push(
+        `<text x="${num(x)}" y="${num(y)}" text-anchor="middle" dominant-baseline="central" font-size="${EDGE_FONT_SIZE}" ` +
+          `font-weight="${FONT_WEIGHT}" ${svgPaint("fill", PRINT.ink)} ${svgPaint("stroke", PRINT.paper)} stroke-width="${HALO}" ` +
+          `stroke-linejoin="round" paint-order="stroke">${xml(edge.label)}</text>`,
+      );
+      // Text isn't measured here: a rough size keeps the label inside the picture.
+      box.take(shape.labelAt, (edge.label.length * 0.6 * EDGE_FONT_SIZE + HALO) / 2, (1.2 * EDGE_FONT_SIZE + HALO) / 2);
+    }
+  }
+  const vertices: string[] = [];
+  for (const v of drawing.vertices) {
+    vertices.push(
+      `<circle cx="${num(v.x)}" cy="${num(v.y)}" r="${num(v.r)}" ${svgPaint("fill", v.fill)} ${svgPaint("stroke", PRINT.ink)} stroke-width="${VERTEX_BORDER_WIDTH}"/>`,
+      `<text x="${num(v.x)}" y="${num(v.y)}" text-anchor="middle" dominant-baseline="central" font-size="${VERTEX_FONT_SIZE}" ` +
+        `font-weight="${FONT_WEIGHT}" ${svgPaint("fill", v.text)}>${xml(v.label)}</text>`,
+    );
+    box.take(v, v.r + VERTEX_BORDER_WIDTH / 2);
+  }
+  if (box.left > box.right) box.take({ x: MARGIN, y: MARGIN }, 0);
+  const [x, y] = [box.left - MARGIN, box.top - MARGIN];
+  const [w, h] = [box.right - box.left + 2 * MARGIN, box.bottom - box.top + 2 * MARGIN];
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${num(w)}" height="${num(h)}" viewBox="${num(x)} ${num(y)} ${num(w)} ${num(h)}" font-family="${FONT_FAMILY}">`,
+    ...lines,
+    ...labels,
+    ...vertices,
+    "</svg>",
+    "",
+  ].join("\n");
+}
+
+// ---- TikZ ----
+
+const LATEX_SPECIAL: Record<string, string> = {
+  "#": "\\#",
+  $: "\\$",
+  "%": "\\%",
+  "&": "\\&",
+  _: "\\_",
+  "{": "\\{",
+  "}": "\\}",
+  "~": "\\textasciitilde{}",
+  "^": "\\textasciicircum{}",
+  "\\": "\\textbackslash{}",
+};
+
+function latex(text: string): string {
+  return text.replace(/[#$%&_{}~^\\]/g, (c) => LATEX_SPECIAL[c]);
+}
+
+const pt = (px: number) => `${num(px * PT_PER_PX)}pt`;
+
+function font(px: number): string {
+  return `font=\\sffamily\\bfseries\\fontsize{${pt(px)}}{${pt(1.2 * px)}}\\selectfont`;
+}
+
+// One tikzpicture whose coordinates are the screen pixels: x=0.75pt, y=-0.75pt keeps the size
+// (1 px = 0.75 pt) and makes y point down as on screen. Needs only \usepackage{tikz}.
+export function toTikz(drawing: Drawing): string {
+  const colors = new Map<string, string>(); // rrggbb -> \definecolor line
+  const color = (property: "fill" | "draw" | "text", value: string): string => {
+    const { hex, alpha } = parseColor(value);
+    const name = `ge${hex}`;
+    colors.set(hex, `\\definecolor{${name}}{HTML}{${hex.toUpperCase()}}`);
+    if (alpha >= 1) return `${property}=${name}`;
+    // Fill opacity would fade the vertex's label too.
+    return property === "fill" ? `fill=${name}, fill opacity=${num(alpha)}, text opacity=1` : `${property}=${name}, ${property} opacity=${num(alpha)}`;
+  };
+  const body: string[] = [];
+  for (const v of drawing.vertices) {
+    const options = [
+      "circle",
+      color("draw", PRINT.ink),
+      `line width=${pt(VERTEX_BORDER_WIDTH)}`,
+      color("fill", v.fill),
+      color("text", v.text),
+      `minimum size=${pt(2 * v.r)}`,
+      "inner sep=0pt",
+      font(VERTEX_FONT_SIZE),
+    ];
+    body.push(`\\node[${options.join(", ")}] (v${v.id}) at (${num(v.x)}, ${num(v.y)}) {${latex(v.label)}};`);
+  }
+  const arrow = drawing.directed ? "-latex" : "-";
+  for (const { edge, shape } of shapes(drawing)) {
+    const options = [color("draw", edge.color), `line width=${pt(edge.width)}`];
+    const label = edge.label
+      ? ` node[${color("fill", PRINT.paper)}, ${color("text", PRINT.ink)}, inner sep=1pt, ${font(EDGE_FONT_SIZE)}] {${latex(edge.label)}}`
+      : "";
+    const [from, to] = [`(v${edge.u})`, `(v${edge.v})`];
+    if (edge.u === edge.v) {
+      // TikZ's own loop style adds an arrow tip; the one given after it decides.
+      body.push(`\\draw[${options.join(", ")}] ${from} to[loop above, ${arrow}]${label} ${to};`);
+    } else {
+      if (drawing.directed) options.unshift(arrow);
+      const path = shape.points.length === 3 ? "to[bend left]" : "--";
+      body.push(`\\draw[${options.join(", ")}] ${from} ${path}${label} ${to};`);
+    }
+  }
+  return [
+    "% A graph drawing for LaTeX. Needs \\usepackage{tikz} and no TikZ libraries.",
+    "\\begin{tikzpicture}[x=0.75pt, y=-0.75pt]",
+    ...colors.values(),
+    ...body,
+    "\\end{tikzpicture}",
+    "",
+  ].join("\n");
+}

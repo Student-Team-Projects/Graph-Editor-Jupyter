@@ -18,6 +18,7 @@ js/                         TypeScript front end
   src/elements.ts           model -> Cytoscape elements, no DOM, tested
   src/interaction.ts        what clicks, keys and the wheel do, help hints, no DOM, tested
   src/style.ts              Cytoscape stylesheet, no DOM, tested
+  src/export.ts             the drawing as SVG and TikZ text, no DOM, tested
   src/widget.css            styles
 tests/                      pytest tests
 docs/                       requirements, research, policies
@@ -105,6 +106,8 @@ Candidate positions are scored in adaptive batches based on vertex degree and gr
 Done: dragging, force/freeze toggle (d3-force, starts with force on; since 2026-11-05 force mode is a layout that keeps tidying the drawing up and spreads it over the canvas, and dragging works like CS Academy's; until 2026-11-26 it kept the crossings exactly, now vertices pass over edges and a vertex hops to take crossings away once the graph settles, see research/07); drawing with Cytoscape.js; zoom buttons and Ctrl+wheel (a plain wheel keeps scrolling the notebook), adding and removing vertices and edges, edits go straight into the NetworkX graph; undo/redo; a preview line and a hint while drawing an edge (research/06); an Arrange menu: fewest crossings reruns the first-layout algorithm on the current graph, Looks draws it symmetric and even and nothing moves until a vertex is touched (since 2026-11-23, research/08; `widget.arrange(mode="crossings" | "looks")` in Python), with vertices gliding to their new spots and the view gliding to put the graph in its middle at the same zoom (instant with "reduce motion").
 
 Done (2026-11-26): the look from attributes: vertex `label`, `color`, `size`; edge `weight` or `label` shown on the edge, `color`, `width`; directed graphs (`nx.DiGraph`) with arrows, an edge drawn in the editor going from the first vertex clicked to the second. Text on a colored vertex is black or white by contrast; colors the browser doesn't know are left out. Examples at the end of `main.ipynb`.
+
+Done (2026-12-16): Export to PNG, SVG and TikZ from the toolbar (requirements.md, "Export"), in the front end only. `export.ts` describes the drawing (vertices and edges with their look, built by the same `toElements` the editor draws with) and writes it as SVG or TikZ. SVG is the one definition of the picture: the PNG is that SVG drawn on a white canvas at twice its size in the browser. The TikZ picture uses `x=0.75pt, y=-0.75pt`, so its coordinates are the on-screen pixel coordinates with y pointing down (1 px = 0.75 pt); sizes such as vertex diameter and line width are given in pt. PDF is not done yet.
 
 Not done yet: editing attributes in a side panel and the show/hide toggle for labels, see requirements.md. Attributes changed in Python show after the next edit in the editor.
 

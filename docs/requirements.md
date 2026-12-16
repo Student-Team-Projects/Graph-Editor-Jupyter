@@ -88,6 +88,14 @@ Colors are CSS colors (`"red"`, `"#1f77b4"`, `"rgb(0, 0, 255)"`) or RGB(A) tuple
 
 Status: showing labels, weights and colors is done; editing attributes in a side panel and the show/hide toggle are not yet.
 
+## Export
+
+Asked for by the professor: export of the drawing to TikZ, PNG, PDF and SVG. Written down on 2026-12-16. The name TikZ was heard, not read: **Open**, to be confirmed at the meeting on 2026-12-17.
+
+The `Export ▾` button is the last one in the editor's toolbar. Its menu offers PNG, SVG and TikZ, and the browser downloads the chosen one as `graph.png`, `graph.svg` or `graph.tex`. The file holds the drawing as the editor shows it at that moment: every vertex and edge at its position on screen, whatever the zoom and pan, with labels, colors, sizes, widths and arrows from the graph's attributes. It is drawn in black on white whatever the Jupyter theme is, without the selection highlight or the edge preview line. A self-loop is drawn above its vertex, and the two edges u -> v and v -> u of a directed graph bend to different sides. The TikZ file is one `tikzpicture` that needs only `\usepackage{tikz}`.
+
+Status: PNG, SVG and TikZ are done; PDF is not yet. Export works in the browser only; there is no Python API for it.
+
 ## Deadline
 
 2027-01-21, the last day of the course. A working solution must be ready by then. Meeting dates are in [schedule](schedule.md).

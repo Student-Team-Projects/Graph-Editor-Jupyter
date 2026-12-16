@@ -282,3 +282,84 @@ test("after Arrange for looks, the drawing stays exactly as Python drew it until
   assert.equal(editor.simulation.alpha(), 0);
   editor.simulation.stop();
 });
+
+// ---- Export ----
+
+// An editor that can export: vertices on screen at `vertices`, the positions trait elsewhere.
+function exportingEditor(vertices: Vertex[], edges: { u: number; v: number }[], saved: { blob: Blob; name: string }[]) {
+  const editor = Object.create(GraphEditor.prototype);
+  Object.assign(editor, {
+    vertices: new Map(vertices.map((v) => [v.id, v])),
+    modelNodes: new Map(vertices.map((v) => [v.id, { id: v.id, label: v.label }])),
+    directed: true, selection: null,
+    exportButton: { setAttribute: () => {} }, exportMenu: { hidden: false },
+    model: {
+      get: (key: string) => {
+        if (key === "edges") return edges;
+        if (key === "positions") return Object.fromEntries(vertices.map((v) => [String(v.id), [0.5, 0.5]]));
+        return 500;
+      },
+    },
+    save: (blob: Blob, name: string) => saved.push({ blob, name }),
+  });
+  return editor;
+}
+
+test("each Export choice saves a file with its name and MIME type", async () => {
+  const saved: { blob: Blob; name: string }[] = [];
+  const v = (id: number, x: number, y: number): Vertex => ({ id, label: String(id), r: NODE_RADIUS, x, y });
+  const editor = exportingEditor([v(0, 100, 100), v(1, 200, 150)], [{ u: 0, v: 1 }], saved);
+  const rasterized: string[] = [];
+  // No canvas in Node: the PNG is checked to come from the same SVG, rasterized in the browser.
+  editor.rasterize = async (svg: string) => {
+    rasterized.push(svg);
+    return new Blob(["png"], { type: "image/png" });
+  };
+  await editor.exportAs("svg");
+  await editor.exportAs("tikz");
+  await editor.exportAs("png");
+  assert.deepEqual(saved.map(({ blob, name }) => [name, blob.type]), [
+    ["graph.svg", "image/svg+xml"],
+    ["graph.tex", "application/x-tex"],
+    ["graph.png", "image/png"],
+  ]);
+  const svg = await saved[0].blob.text();
+  assert.match(svg, /^<svg /);
+  assert.match(await saved[1].blob.text(), /\\begin\{tikzpicture\}/);
+  assert.deepEqual(rasterized, [svg]);
+  assert.equal(editor.exportMenu.hidden, true);
+});
+
+test("the exported SVG has the vertices where they are on screen, not where the positions trait says", async () => {
+  const saved: { blob: Blob; name: string }[] = [];
+  const v = (id: number, x: number, y: number): Vertex => ({ id, label: String(id), r: NODE_RADIUS, x, y });
+  // The positions trait puts both in the middle of the canvas (250, 250); physics moved them since.
+  const editor = exportingEditor([v(0, 123, 45), v(1, 321, 210)], [], saved);
+  await editor.exportAs("svg");
+  const svg = await saved[0].blob.text();
+  const centres = [...svg.matchAll(/<circle cx="([^"]+)" cy="([^"]+)"/g)].map((m) => [+m[1], +m[2]]);
+  assert.deepEqual(centres, [[123, 45], [321, 210]]);
+});
+
+test("a selected vertex is exported without the selection look", async () => {
+  const saved: { blob: Blob; name: string }[] = [];
+  const editor = exportingEditor([{ id: 0, label: "0", r: NODE_RADIUS, x: 100, y: 100 }], [], saved);
+  editor.selection = { kind: "vertex", id: 0 };
+  await editor.exportAs("svg");
+  const svg = await saved[0].blob.text();
+  assert.match(svg, /<circle [^>]*fill="#ffffff" stroke="#000000" stroke-width="2"/);
+});
+
+test("opening the Export menu closes the Arrange menu, and the other way round", () => {
+  const menu = () => ({ hidden: true, querySelector: () => null });
+  const editor = Object.create(GraphEditor.prototype);
+  Object.assign(editor, {
+    arrangeButton: { setAttribute: () => {} }, arrangeMenu: menu(),
+    exportButton: { setAttribute: () => {} }, exportMenu: menu(),
+  });
+  editor.showArrangeMenu(true);
+  editor.showExportMenu(true);
+  assert.deepEqual([editor.arrangeMenu.hidden, editor.exportMenu.hidden], [true, false]);
+  editor.showArrangeMenu(true);
+  assert.deepEqual([editor.arrangeMenu.hidden, editor.exportMenu.hidden], [false, true]);
+});
