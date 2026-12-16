@@ -112,10 +112,14 @@ Done (2026-12-16): Export to PNG, SVG and TikZ from the toolbar (requirements.md
 Known limits of export:
 - The editor draws a translucent color opaque, while the exported file draws it translucent.
 - Escape closes the Arrange or Export menu only when it was opened from the keyboard; a mouse click moves the focus to the canvas.
-- In TikZ edges and their labels are drawn over the vertices, because the vertices are drawn first. This shows where vertices overlap, and an edge label's white box can cover a nearby vertex.
-- TikZ arrow tips have PGF's own size (`latex`), which grows with the line width faster than the arrowhead on screen.
+- In TikZ edges and their labels are drawn over the vertices, because the vertices are drawn first. This shows where vertices overlap, and an edge label's white box can cover a nearby vertex (accepted 2026-12-16: drawing the vertices after the edges needs TikZ layers, left for later).
+- TikZ arrow tips have PGF's own shape (`latex`), whose size differs from the arrowhead on screen: about half of it at line width 0.5, close to it at width 2, and about 15 % longer at widths 6 to 20 (accepted 2026-12-16: matching the screen's arrowhead would need a TikZ library).
+- In TikZ the arrow tip of a translucent edge is opaque, because PGF fills the tip with the fill opacity, which stays 1; the SVG and PNG draw it translucent (accepted 2026-12-17, requirements.md, "Export": translucent directed edges are rare, and the fix is left for later export work).
 - The label of an edge with an arrow sits up to half an arrowhead further along the edge than on screen: 1.2 px at the default width, 12 px at width 20 (accepted 2026-12-16, requirements.md, "Export").
-- A loop keeps the export's own shape, 7 to 13 px from the loop on screen (accepted 2026-12-16, requirements.md, "Export").
+- A loop keeps the export's own shape, 5 to 13 px from the loop on screen up to vertex size 80 and 18 to 23 px at sizes 96 to 108 (accepted 2026-12-16, numbers measured 2026-12-17, requirements.md, "Export").
+- On a vertex of size 110 or more the exported file draws a loop that the editor does not show (decided 2026-12-17, requirements.md, "Export": the loop is part of the graph). This is a known defect of the editor, older than export: Cytoscape's loop has a fixed size and falls inside the vertex, so a loop on a vertex of size 110 or more is not drawn on screen.
+- In TikZ, LaTeX's ligatures change some characters in labels: `'` prints as a curly apostrophe (the label `v'`), `"` and `` ` `` as curly quotes, `--` and `---` as dashes. The SVG and PNG show the characters as typed. Accepted 2026-12-17: the commands that would prevent it depend on the font encoding and the LaTeX version (for example `\textquotedbl` is not available in the default OT1 encoding), so they could turn a cosmetic difference into a compile error, and pdfLaTeX has not been run.
+- TikZ cannot place a vertex more than about 21 800 px from the origin: LaTeX stops with "Dimension too large", because TeX dimensions end at 16 383.99 pt and 1 px is 0.75 pt. The SVG and PNG of the same drawing are fine (recorded 2026-12-17).
 - The PNG scale drops below 2 for drawings wider or higher than 8192 px.
 - The TikZ output was compiled on 2026-12-16 with Tectonic 0.17.0 (XeTeX engine): the samples compile without errors. It has not been compiled with pdfLaTeX.
 
