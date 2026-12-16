@@ -52,6 +52,7 @@ export const PRINT = { ink: "#000000", paper: "#ffffff" };
 const MARGIN = 20;
 const PT_PER_PX = 0.75;
 const LOOP_REACH = 50; // how far a loop's control points are outside its vertex
+const LOOP_ENDS = { start: -115, end: -65 }; // where a loop meets its vertex, in degrees on screen
 const HALO = 4; // width of the white stroke behind edge labels
 const PNG_SCALE = 2;
 const MAX_CANVAS = 16384; // px per side; a larger canvas gives no PNG in browsers
@@ -185,10 +186,10 @@ function edgeShape(edge: DrawnEdge, a: DrawnVertex, b: DrawnVertex, directed: bo
   if (a === b) {
     const reach = a.r + LOOP_REACH;
     points = [
-      add(a, polar(-115), a.r),
-      add(a, polar(-125), reach),
-      add(a, polar(-55), reach),
-      add(a, polar(-65), a.r),
+      add(a, polar(LOOP_ENDS.start), a.r),
+      add(a, polar(LOOP_ENDS.start - 10), reach),
+      add(a, polar(LOOP_ENDS.end + 10), reach),
+      add(a, polar(LOOP_ENDS.end), a.r),
     ];
   } else if (edge.control) {
     const control = edge.control;
@@ -353,13 +354,17 @@ export function toTikz(drawing: Drawing): string {
       edge.label
         ? ` node[${[...position, color("fill", PRINT.paper), color("text", PRINT.ink), "inner sep=1pt", font(EDGE_FONT_SIZE)].join(", ")}] {${latex(edge.label)}}`
         : "";
-    const [from, to] = [`(v${edge.u})`, `(v${edge.v})`];
+    if (drawing.directed) options.unshift(arrow);
     if (edge.u === edge.v) {
-      // TikZ's own loop style adds an arrow tip; the one given after it decides.
-      body.push(`\\draw[${options.join(", ")}] ${from} to[loop above, ${arrow}]${node([])} ${to};`);
+      // The SVG's cubic between the same border points. A node's angle anchors count on the page,
+      // where y points up: the screen angle -115 is the anchor 115.
+      const [, c1, c2] = shape.points;
+      const [from, to] = [`(v${edge.u}.${-LOOP_ENDS.start})`, `(v${edge.u}.${-LOOP_ENDS.end})`];
+      const controls = `.. controls (${num(c1.x)}, ${num(c1.y)}) and (${num(c2.x)}, ${num(c2.y)}) ..`;
+      body.push(`\\draw[${options.join(", ")}] ${from} ${controls} ${to}${node(["midway"])};`);
       continue;
     }
-    if (drawing.directed) options.unshift(arrow);
+    const [from, to] = [`(v${edge.u})`, `(v${edge.v})`];
     if (shape.points.length === 2) {
       body.push(`\\draw[${options.join(", ")}] ${from} --${node([])} ${to};`);
       continue;

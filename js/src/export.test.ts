@@ -252,22 +252,52 @@ test("TikZ: rgba colors become a color and an opacity", () => {
   assert.match(tikz, /draw=ge0080ff, draw opacity=0\.25/);
 });
 
-test("TikZ: a directed graph gets arrow tips, a loop above, and a bent opposite pair", () => {
+test("TikZ: a directed graph gets arrow tips, a loop, and a bent opposite pair", () => {
   const edges = [edge(0, 1, { label: "3", control: { x: 50, y: -20 } }), edge(1, 0, { control: { x: 50, y: 20 } }), edge(0, 0)];
   const tikz = toTikz(drawing([vertex(0, 0, 0), vertex(1, 100, 0)], edges, true));
   const controls = String.raw`\.\. controls \([-\d.]+, [-\d.]+\) and \([-\d.]+, [-\d.]+\) \.\.`;
   assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v0\) ${controls} \(v1\) node\[midway, [^\]]*\] \{3\};`));
   assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v1\) ${controls} \(v0\);`));
-  // TikZ's loop style brings its own arrow tip: the one after it must be ours.
-  assert.match(tikz, /\\draw\[[^\]]*\] \(v0\) to\[loop above, -latex\] \(v0\);/);
+  assert.match(tikz, new RegExp(String.raw`\\draw\[-latex[^\]]*\] \(v0\.[\d.]+\) ${controls} \(v0\.[\d.]+\);`));
 });
 
 test("TikZ: an undirected graph has no arrow tips; its loop is still drawn", () => {
   const tikz = toTikz(drawing([vertex(0, 0, 0), vertex(1, 100, 0)], [edge(0, 1), edge(0, 0)]));
   assert.doesNotMatch(tikz, /latex/);
   assert.match(tikz, /\(v0\) -- \(v1\);/);
-  assert.match(tikz, /\(v0\) to\[loop above, -\] \(v0\);/);
+  assert.match(tikz, /\(v0\.[\d.]+\) \.\. controls .* \.\. \(v0\.[\d.]+\);/);
 });
+
+// The loop's \draw line: the border anchors at its two ends and its two control points.
+function tikzLoop(tikz: string, id: number): { line: string; from: number; to: number; controls: Point[] } {
+  const n = String.raw`(-?[\d.]+)`;
+  const m = tikz.match(new RegExp(String.raw`\\draw\[[^\]]*\] \(v${id}\.${n}\) \.\. controls \(${n}, ${n}\) and \(${n}, ${n}\) \.\. \(v${id}\.${n}\).*;`));
+  assert.ok(m, `no loop on v${id} in:\n${tikz}`);
+  return { line: m[0], from: +m[1], to: +m[6], controls: [{ x: +m[2], y: +m[3] }, { x: +m[4], y: +m[5] }] };
+}
+
+// Regression: TikZ's "loop above" drew a loop about a third as tall as the SVG's, with no visible arrow tip.
+for (const [name, directed, r] of [["a directed loop", true, 16], ["an undirected loop", false, 16], ["a loop on a large vertex", true, 40]] as const) {
+  test(`TikZ: ${name} is the SVG's cubic curve between the same border points`, () => {
+    const graph = drawing([vertex(0, 100, 200, { r })], [edge(0, 0, { label: "s" })], directed);
+    const tikz = toTikz(graph);
+    const svg = toSvg(graph);
+    const [svgLoop] = paths(svg);
+    assert.doesNotMatch(tikz, /loop above/);
+    const loop = tikzLoop(tikz, 0);
+    for (const i of [0, 1]) {
+      near(loop.controls[i].x, svgLoop.points[i + 1].x, `control point ${i + 1} x`);
+      near(loop.controls[i].y, svgLoop.points[i + 1].y, `control point ${i + 1} y`);
+    }
+    // A node's angle anchor counts counterclockwise on the page, where y points up.
+    const border = (angle: number) => ({ x: 100 + r * Math.cos((angle * Math.PI) / 180), y: 200 - r * Math.sin((angle * Math.PI) / 180) });
+    near(distance(border(loop.from), svgLoop.points[0]), 0, "the loop's start");
+    const end = directed ? arrows(svg)[0].points[0] : svgLoop.points[3];
+    near(distance(border(loop.to), end), 0, "the loop's end");
+    assert.equal(/^\\draw\[-latex/.test(loop.line), directed, `the arrow tip in ${loop.line}`);
+    assert.match(loop.line, /node\[midway, [^\]]*\] \{s\};$/);
+  });
+}
 
 test("TikZ: an empty graph gives an empty picture", () => {
   const lines = toTikz(drawing([], [])).trim().split("\n").filter((line) => !line.startsWith("%"));
