@@ -98,6 +98,16 @@ The `Export ▾` button is the last one in the editor's toolbar. Its menu offers
 
 Status: PNG, SVG and TikZ are done; PDF is not yet. Export works in the browser only; there is no Python API for it.
 
+## Opening a graph from a file (decided 2026-12-17)
+
+Asked for by the professor: opening a graph from a file. Written down on 2026-12-17.
+
+A graph file is read with NetworkX's own readers (`nx.read_edgelist`, `nx.read_graphml` and the others) and the result is passed to `edit`. The README shows how, with a plain text edge list as the example and a table of the formats.
+
+Reason: NetworkX already reads the common formats, including a text file with one edge per line. An import button and a file format of our own would be extra code to maintain for something NetworkX already does. Checked on 2026-12-17 with NetworkX 3.7: the editor opens what the edge list, adjacency list, GraphML, GML, GEXF, graph6 and sparse6 readers return; the Pajek reader returns a multigraph, which has to be converted with `nx.Graph(G)` or `nx.DiGraph(G)` first.
+
+Considered and left out for now: an Import button in the toolbar that reads a file from the user's computer, and a text box for typing edges as in CS Academy. Both stay possible later.
+
 ## Deadline
 
 2027-01-21, the last day of the course. A working solution must be ready by then. Meeting dates are in [schedule](schedule.md).
