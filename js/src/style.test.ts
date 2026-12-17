@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { graphStyle, readableText } from "./style";
+import { drawableColor, graphStyle, readableText } from "./style";
 
 const colors = { ink: "#000", paper: "#fff", accent: "#00f", accentSoft: "#ccf" };
 
@@ -94,4 +94,14 @@ test("text on a colored vertex is black or white, whichever reads better", () =>
   assert.equal(readableText("#ffffff"), "#000000");
   assert.equal(readableText("#1f77b4"), "#ffffff"); // matplotlib blue
   assert.equal(readableText("#2ca02c"), "#000000"); // matplotlib green: black reads better
+});
+
+// Regression: the canvas serializes some colors as oklch(...) or color(...), which Cytoscape
+// can't draw and the export couldn't write.
+test("a canvas color is kept if it is #rrggbb or rgba(...), and null in any other form", () => {
+  assert.equal(drawableColor("#1f77b4"), "#1f77b4");
+  assert.equal(drawableColor("rgba(255, 0, 0, 0.5)"), "rgba(255, 0, 0, 0.5)");
+  for (const other of ["oklch(0.6 0.2 30)", "lab(50 40 59)", "color(display-p3 1 0 0)", "color(srgb 0.5 0 0.5)"]) {
+    assert.equal(drawableColor(other), null, other);
+  }
 });
